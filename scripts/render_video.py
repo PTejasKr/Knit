@@ -194,6 +194,69 @@ def ease_out_expo(t: float) -> float:
     return 1.0 if t >= 1.0 else 1.0 - 2.0 ** (-10.0 * t)
 
 
+def ease_spring(t: float, damping: float = 0.72, freq: float = 11.0) -> float:
+    """Critically/slightly underdamped spring curve (expensive organic settle, no harsh stop)."""
+    t = clamp(t)
+    if t <= 0.0:
+        return 0.0
+    if t >= 1.0:
+        return 1.0
+    return 1.0 - math.exp(-damping * freq * t) * math.cos(freq * math.sqrt(max(0.05, 1.0 - damping * damping)) * t)
+
+
+def draw_masked_lines(base_img: Image.Image, lines: list[str], x: int, y_start: int,
+                      line_h: int, font: ImageFont.FreeTypeFont, fill: tuple[int, int, int],
+                      t: float, start: float = 0.0, stagger: float = 0.075,
+                      dur: float = 0.42, max_lines: int = 4, align_center: bool = False,
+                      cx: int | None = None) -> None:
+    """Masked baseline rise text transfer (overflow:hidden per line + staggered cubic/spring ease)."""
+    d_measure = ImageDraw.Draw(base_img)
+    for i, ln in enumerate(lines[:max_lines]):
+        lp = ease_out_expo((t - (start + i * stagger)) / max(0.08, dur))
+        if lp <= 0.01:
+            continue
+        ly = y_start + i * line_h
+        strip_h = int(line_h * 1.25)
+        strip = Image.new("RGBA", (base_img.width, strip_h), (0, 0, 0, 0))
+        sd = ImageDraw.Draw(strip)
+        dy = int((1.0 - lp) * strip_h * 0.85)
+        alpha = int(255 * clamp(lp * 1.35))
+        col_a = (*fill, alpha)
+        if align_center and cx is not None:
+            tw = d_measure.textlength(ln, font=font)
+            sd.text((cx - tw / 2, dy), ln, font=font, fill=col_a)
+        else:
+            sd.text((x, dy), ln, font=font, fill=col_a)
+        # Paste clipped strip directly onto RGBA base
+        base_img.alpha_composite(strip, (0, ly))
+
+
+def build_caption_pages(words: list[dict], max_words: int = 6,
+                        max_dur_s: float = 1.65) -> list[tuple[int, int]]:
+    """Group word timestamps into readable, balanced pages (prevents orphan words & wide lines)."""
+    if not words:
+        return []
+    pages: list[tuple[int, int]] = []
+    start = 0
+    while start < len(words):
+        end = start + 1
+        while end < len(words) and (end - start) < max_words:
+            span = words[end]["end"] - words[start]["start"]
+            chars = sum(len(w["word"]) + 1 for w in words[start:end + 1])
+            if span > max_dur_s or chars > 38:
+                break
+            end += 1
+        pages.append((start, end))
+        start = end
+    # Merge lonely 1-word trailing orphan onto previous page if it stays compact
+    if len(pages) >= 2 and (pages[-1][1] - pages[-1][0]) == 1:
+        ps, pe = pages[-2]
+        if (pe - ps) <= max_words:
+            pages[-2] = (ps, pages[-1][1])
+            pages.pop()
+    return pages
+
+
 # ---------------------------------------------------------------------------
 # Image & styling helpers
 # ---------------------------------------------------------------------------
@@ -644,7 +707,8 @@ def build_audio_track(out_wav: Path, total_dur: float, scene_starts: list[float]
                 add_wave(0.02, np.sin(2 * np.pi * (85 * np.exp(-lt * 6)) * lt) * np.exp(-lt * 8), 0.16)
                 continue
             tr = sc.get("transition", "split_invert")
-            if tr in ("split_invert", "whip_left", "whip_right", "stretch_cut", "ink_splatter", "torn_wipe"):
+            if tr in ("split_invert", "whip_left", "whip_right", "stretch_cut", "ink_splatter", "torn_wipe",
+                      "push_left", "push_up", "zoom_blur"):
                 dur = 0.24
                 lt = np.linspace(0, dur, int(dur * sr), endpoint=False)
                 noise = rng.normal(0, 1, len(lt)).astype(np.float32)
@@ -768,43 +832,58 @@ class Renderer:
 
     def _overlay_captions(self, frame: np.ndarray, words: list[dict], t: float,
                           accent: tuple[int, int, int]) -> np.ndarray:
-        # Show sliding window of 6 words centered near current spoken word
+        # Balanced, time-paced caption pages (no lonely 1-word orphans, safe bottom margin!)
         active_idx = 0
         for i, wd in enumerate(words):
             if t >= wd["start"] - 0.04:
                 active_idx = i
-        win = 6
-        start_i = (active_idx // win) * win
-        chunk = words[start_i:start_i + win]
+        pages = build_caption_pages(words, max_words=6, max_dur_s=1.65)
+        start_i, end_i = next(((a, b) for a, b in pages if a <= active_idx < b), (0, len(words)))
+        chunk = words[start_i:end_i]
         if not chunk:
             return frame
 
         img = Image.fromarray(frame).convert("RGBA")
         ov = Image.new("RGBA", (self.w, self.h), (0, 0, 0, 0))
         d = ImageDraw.Draw(ov)
-        fnt = get_font("body", int(34 * self.s))
-        space = int(16 * self.s)
+        fnt_px = int(33 * self.s)
+        fnt = get_font("body", fnt_px)
+        space = int(15 * self.s)
         widths = [d.textlength(c["word"], font=fnt) for c in chunk]
         total_w = sum(widths) + space * (len(chunk) - 1)
-        y = int(self.h * (0.86 if not self.is_vertical else 0.80))
+        # Dynamic width guard so long words never clip past safe margins
+        max_w = int(self.w * 0.80)
+        if total_w > max_w and total_w > 0:
+            scale = max_w / total_w
+            fnt = get_font("body", max(18, int(fnt_px * scale)))
+            space = int(space * scale)
+            widths = [d.textlength(c["word"], font=fnt) for c in chunk]
+            total_w = sum(widths) + space * (len(chunk) - 1)
+
+        y = int(self.h * (0.855 if not self.is_vertical else 0.795))
+        box_h = int(46 * self.s)
         x = int((self.w - total_w) / 2)
-        pad_x, pad_y = int(18 * self.s), int(10 * self.s)
-        # Sleek dark pill backdrop
-        d.rounded_rectangle([x - pad_x, y - pad_y, x + total_w + pad_x, y + int(44 * self.s) + pad_y],
-                            radius=int(10 * self.s), fill=(8, 9, 12, 200))
+        pad_x, pad_y = int(20 * self.s), int(10 * self.s)
+        # Subtle contact shadow + translucent editorial pill backdrop
+        d.rounded_rectangle([x - pad_x + 2, y - pad_y + 4, x + total_w + pad_x + 2, y + box_h + pad_y + 4],
+                            radius=int(12 * self.s), fill=(0, 0, 0, 95))
+        d.rounded_rectangle([x - pad_x, y - pad_y, x + total_w + pad_x, y + box_h + pad_y],
+                            radius=int(12 * self.s), fill=(10, 12, 16, 218), outline=(255, 255, 255, 28), width=1)
         cur_x = x
         for j, c in enumerate(chunk):
             is_act = (start_i + j) == active_idx
             tw = widths[j]
             if is_act:
-                d.rounded_rectangle([cur_x - int(6 * self.s), y - int(2 * self.s),
-                                     cur_x + tw + int(6 * self.s), y + int(44 * self.s)],
-                                    radius=int(6 * self.s), fill=(*accent, 235))
+                pop_p = ease_out_back(clamp((t - c["start"] + 0.04) / 0.16), 1.4)
+                lift = int(-3 * self.s * pop_p)
+                d.rounded_rectangle([cur_x - int(7 * self.s), y - int(2 * self.s) + lift,
+                                     cur_x + tw + int(7 * self.s), y + box_h - int(2 * self.s) + lift],
+                                    radius=int(7 * self.s), fill=(*accent, 245))
                 lum = 0.299 * accent[0] + 0.587 * accent[1] + 0.114 * accent[2]
                 tc = (10, 12, 16, 255) if lum > 140 else (255, 255, 255, 255)
+                d.text((cur_x, y + int(2 * self.s) + lift), c["word"], font=fnt, fill=tc)
             else:
-                tc = (232, 234, 238, 220)
-            d.text((cur_x, y + int(1 * self.s)), c["word"], font=fnt, fill=tc)
+                d.text((cur_x, y + int(2 * self.s)), c["word"], font=fnt, fill=(236, 238, 242, 225))
             cur_x += tw + space
         return np.asarray(Image.alpha_composite(img, ov).convert("RGB"), dtype=np.uint8)
 
@@ -817,21 +896,24 @@ class Renderer:
         d.line([(pad, pad), (pad + int(36 * self.s), pad)], fill=(65, 72, 84, 255), width=2)
         d.line([(pad, pad), (pad, pad + int(36 * self.s))], fill=(65, 72, 84, 255), width=2)
 
-        # Left display title
+        # Left display title with masked baseline rise stagger
         title = sc.get("title", "DEMO")
         sub = sc.get("subtitle", "")
-        tx_in = ease_out_expo(min(1.0, t / 0.55))
-        f_big = get_font("display", int(136 * self.s))
-        f_sub = get_font("mono", int(28 * self.s))
-        left_x = int(self.w * 0.07 - (1 - tx_in) * 80 * self.s)
-        lines = wrap_text(d, title, f_big, int(self.w * (0.48 if not self.is_vertical else 0.84)))
-        ty = int(self.h * (0.27 if not self.is_vertical else 0.14))
-        for idx, ln in enumerate(lines[:3]):
-            d.text((left_x, ty + idx * int(130 * self.s)), ln, font=f_big, fill=PALETTE["white"])
+        f_big = get_font("display", int(132 * self.s))
+        f_sub = get_font("mono", int(26 * self.s))
+        left_x = int(self.w * 0.075)
+        lines = wrap_text(d, title, f_big, int(self.w * (0.44 if not self.is_vertical else 0.84)))
+        ty = int(self.h * (0.28 if not self.is_vertical else 0.14))
+        line_h = int(130 * self.s)
+        draw_masked_lines(img, lines, left_x, ty, line_h, f_big, PALETTE["white"],
+                          t=t, start=0.04, stagger=0.08, dur=0.48, max_lines=3)
         if sub:
-            sy = ty + len(lines[:3]) * int(130 * self.s) + int(22 * self.s)
-            d.rectangle([left_x, sy + int(4 * self.s), left_x + int(34 * self.s), sy + int(26 * self.s)], fill=accent)
-            d.text((left_x + int(48 * self.s), sy - int(2 * self.s)), sub.upper(), font=f_sub, fill=PALETTE["muted"])
+            sp = ease_out_expo(clamp((t - 0.22) / 0.42))
+            if sp > 0.02:
+                sy = ty + len(lines[:3]) * line_h + int(24 * self.s)
+                sub_off = int((1.0 - sp) * 24 * self.s)
+                d.rectangle([left_x, sy + int(4 * self.s) + sub_off, left_x + int(34 * self.s), sy + int(26 * self.s) + sub_off], fill=accent)
+                d.text((left_x + int(48 * self.s), sy - int(2 * self.s) + sub_off), sub.upper(), font=f_sub, fill=PALETTE["muted"])
 
         # Right stacked stroke-echo cutout card (signature V1 0:02!)
         hw = int(self.w * (0.36 if not self.is_vertical else 0.72))
@@ -875,25 +957,25 @@ class Renderer:
 
     # --- Scene 2: halftone_dossier (V1 0:10, V2 0:13.5) ---
     def scene_halftone_dossier(self, sc, t, p, dur, accent):
-        img = Image.new("RGB", (self.w, self.h), PALETTE["dark"])
+        img = Image.new("RGBA", (self.w, self.h), (*PALETTE["dark"], 255))
         d = ImageDraw.Draw(img)
         hdr = (sc.get("title") or "CLASSIFIED").upper()
-        f_hdr = get_font("gothic", int(152 * self.s))
-        # Subtle giant red/accent gothic banner behind subject
-        hx = int(self.w * 0.05 + p * 22 * self.s)
-        d.text((hx, int(self.h * 0.07)), hdr[:14], font=f_hdr, fill=accent)
+        f_hdr = get_font("gothic", int(134 * self.s))
+        # Subtle giant red/accent gothic banner seated safely inside top registration zone
+        hp = ease_out_expo(clamp(t / 0.55))
+        hx = int(self.w * 0.065 + (1.0 - hp) * -36 * self.s + p * 18 * self.s)
+        d.text((hx, int(self.h * 0.088)), hdr[:14], font=f_hdr, fill=accent)
 
-        # Crisp dossier body lines
+        # Crisp dossier body lines with staggered masked rise transfer
         body = sc.get("subtitle") or "Internal engineering breakdown — key architecture, constraints, and real-world evidence."
-        f_body = get_font("body", int(34 * self.s))
-        lines = wrap_text(d, body, f_body, int(self.w * 0.39))
-        for i, ln in enumerate(lines[:6]):
-            d.text((int(self.w * 0.06), int(self.h * 0.37) + i * int(46 * self.s)), ln,
-                   font=f_body, fill=(234, 236, 240))
+        f_body = get_font("body", int(33 * self.s))
+        lines = wrap_text(d, body, f_body, int(self.w * 0.37))
+        draw_masked_lines(img, lines, int(self.w * 0.068), int(self.h * 0.34), int(48 * self.s),
+                          f_body, (234, 236, 240), t=t, start=0.14, stagger=0.065, dur=0.40, max_lines=6)
 
-        # Halftone cutout on right/center mounted on a torn-paper backing card!
-        pw = int(self.w * (0.46 if not self.is_vertical else 0.76))
-        ph = int(self.h * (0.74 if not self.is_vertical else 0.46))
+        # Halftone cutout on right/center mounted on a torn-paper backing card with caption safe margin!
+        pw = int(self.w * (0.44 if not self.is_vertical else 0.76))
+        ph = int(self.h * (0.64 if not self.is_vertical else 0.44))
         ht = self._cached(("ht", sc.get("image"), pw, ph),
                           lambda: halftone_bw(self.assets.fit(sc.get("image"), pw, ph, "cover", accent),
                                               dot=max(5, int(7 * self.s))))
@@ -903,16 +985,13 @@ class Renderer:
         tw, th = ht_torn.size
         zw, zh = int(tw * z), int(th * z)
         ht_z = ht_torn.resize((zw, zh), Image.Resampling.BILINEAR)
-        px = int(self.w * (0.47 if not self.is_vertical else 0.10)) - (zw - pw) // 2
-        py = int(self.h * (0.14 if not self.is_vertical else 0.36)) - (zh - ph) // 2
-        rgba = img.convert("RGBA")
-        rgba.alpha_composite(ht_z, (px, py))
-        img = rgba.convert("RGB")
+        anchor_x = int(self.w * (0.485 if not self.is_vertical else 0.12))
+        anchor_y = int(self.h * (0.145 if not self.is_vertical else 0.34))
+        px = anchor_x - (zw - pw) // 2
+        py = anchor_y - (zh - ph) // 2
+        img.alpha_composite(ht_z, (px, py))
         d = ImageDraw.Draw(img)
-        draw_marquee_box(d, (int(self.w * (0.47 if not self.is_vertical else 0.10)) + 8,
-                             int(self.h * (0.14 if not self.is_vertical else 0.36)) + 8,
-                             int(self.w * (0.47 if not self.is_vertical else 0.10)) + pw - 8,
-                             int(self.h * (0.14 if not self.is_vertical else 0.36)) + ph - 8),
+        draw_marquee_box(d, (anchor_x + 8, anchor_y + 8, anchor_x + pw - 8, anchor_y + ph - 8),
                          color=(235, 235, 235), width=2, handle=int(6 * self.s))
         return self._finish(img, add_vig=True)
 
@@ -939,29 +1018,32 @@ class Renderer:
         d.line([(margin_x, top_y + int(36 * self.s)), (self.w - margin_x, top_y + int(36 * self.s))],
                fill=(195, 192, 184), width=2)
 
-        # Draw headline with animated highlighter sweep
-        sweep = ease_out_cubic(min(1.0, max(0.0, (t - 0.15) / 0.85)))
+        # Draw headline with staggered marker-sweep highlight (organic rounded marker!)
+        sweep = ease_out_cubic(min(1.0, max(0.0, (t - 0.24) / 0.85)))
         lines = wrap_text(d, headline, f_hl, self.w - margin_x * 2)
-        hy = top_y + int(56 * self.s)
+        hy = top_y + int(54 * self.s)
         hl_col = resolve_accent(sc.get("accent") or "amber")
-        for ln in lines[:3]:
+        for li, ln in enumerate(lines[:3]):
+            lp = ease_out_expo(clamp((t - 0.04 - li * 0.07) / 0.38))
+            y_off = int((1.0 - lp) * 18 * self.s)
             cx = margin_x
             for wd in ln.split():
                 ww = d.textlength(wd + " ", font=f_hl)
                 if wd.lower().strip(".,?!:") in hl_set:
-                    bar_w = int((ww - int(8 * self.s)) * sweep)
-                    if bar_w > 2:
-                        d.rectangle([cx - int(4 * self.s), hy + int(6 * self.s),
-                                     cx + bar_w, hy + int(68 * self.s)], fill=hl_col)
-                d.text((cx, hy), wd, font=f_hl, fill=PALETTE["ink"])
+                    bar_w = int((ww - int(6 * self.s)) * sweep)
+                    if bar_w > 4:
+                        d.rounded_rectangle([cx - int(5 * self.s), hy + int(8 * self.s) + y_off,
+                                             cx + bar_w, hy + int(68 * self.s) + y_off],
+                                            radius=int(7 * self.s), fill=hl_col)
+                d.text((cx, hy + y_off), wd, font=f_hl, fill=PALETTE["ink"])
                 cx += ww
-            hy += int(76 * self.s)
+            hy += int(74 * self.s)
         d.text((margin_x, hy + int(10 * self.s)), meta, font=f_meta, fill=(90, 95, 105))
 
-        # Hero photo/clip mounted as a crisp torn-paper archival clipping with target reticle
-        img_y = hy + int(74 * self.s)
+        # Hero photo/clip mounted cleanly ABOVE caption safe zone!
+        img_y = hy + int(68 * self.s)
         img_w = self.w - margin_x * 2
-        img_h = max(int(200 * self.s), int(self.h * 0.79) - img_y)
+        img_h = max(int(180 * self.s), int(self.h * 0.77) - img_y)
         media_name = sc.get("clip") or sc.get("image")
         hero = self.assets.fit_at(media_name, img_w, img_h, t, "cover", hl_col).convert("RGB")
         # Gentle push-in inside the clipping
@@ -1071,21 +1153,21 @@ class Renderer:
         unit = sc.get("unit") or sc.get("subtitle") or ""
         kicker = sc.get("kicker") or ""
 
-        slide = ease_out_expo(min(1.0, t / 0.42))
+        spring_p = ease_spring(clamp(t / 0.58), damping=0.72, freq=10.5)
         f_num = get_font("impact", int(390 * self.s if len(val) <= 4 else 250 * self.s))
         f_unit = get_font("display", int(68 * self.s))
         f_kick = get_font("mono", int(30 * self.s))
 
-        # Slight elastic vertical squash/stretch on entry
-        nx = int(self.w * (0.38 if not self.is_vertical else 0.5) + (1 - slide) * 260 * self.s)
+        nx = int(self.w * (0.38 if not self.is_vertical else 0.5) + (1 - spring_p) * 210 * self.s)
         draw_text_centered(d, nx, int(self.h * 0.47), val, f_num, fg)
         if kicker:
-            d.text((int(self.w * 0.08), int(self.h * 0.12)), kicker.upper(), font=f_kick, fill=fg)
+            d.text((int(self.w * 0.08), int(self.h * 0.11)), kicker.upper(), font=f_kick, fill=fg)
         if unit:
+            up = ease_out_expo(clamp((t - 0.16) / 0.42))
             ux = int(self.w * (0.76 if not self.is_vertical else 0.5))
-            uy = int(self.h * (0.50 if not self.is_vertical else 0.70))
+            uy = int(self.h * (0.48 if not self.is_vertical else 0.69) + (1.0 - up) * 24 * self.s)
             for idx, ln in enumerate(wrap_text(d, unit, f_unit, int(self.w * 0.34))[:3]):
-                draw_text_centered(d, ux, uy + idx * int(74 * self.s), ln, f_unit, fg)
+                draw_text_centered(d, ux, uy + idx * int(76 * self.s), ln, f_unit, fg)
         return self._finish(img, add_vig=False, grain=True)
 
     # --- Scene 6: diagram_flow (V1 0:22 + Veritasium drafting-grid progressive build) ---
@@ -1163,8 +1245,8 @@ class Renderer:
                     draw_text_centered(d, cx, cy + int(76 * self.s), nd["sub"][:24], f_sub, sub_fg)
 
         if sc.get("subtitle"):
-            draw_text_centered(d, self.w // 2, int(self.h * 0.76), sc["subtitle"],
-                               get_font("body", int(34 * self.s)), sub_fg)
+            draw_text_centered(d, self.w // 2, int(self.h * 0.745), sc["subtitle"],
+                               get_font("body", int(32 * self.s)), sub_fg)
         return self._finish(img, add_vig=is_dark, grain=True)
 
     # --- Scene 7: diagram_rays (Veritasium A_5xGnBny0k physics/geometry schematic!) ---
@@ -1268,8 +1350,8 @@ class Renderer:
         pad_x = int(self.w * 0.07)
         area_w = self.w - pad_x * 2
         card_w = (area_w - gap * (k - 1)) // k
-        card_h = int(self.h * 0.58)
-        top_y = int(self.h * 0.16)
+        card_h = int(self.h * 0.54)
+        top_y = int(self.h * 0.15)
 
         f_val = get_font("impact", int(124 * self.s if k == 3 else 150 * self.s))
         f_lbl = get_font("mono", int(26 * self.s))
@@ -1429,6 +1511,9 @@ def transition_frames_count(name: str, fps: int) -> int:
         "whip_right": max(8, int(fps * 0.33)),
         "ink_splatter": max(11, int(fps * 0.42)),
         "torn_wipe": max(10, int(fps * 0.38)),
+        "push_left": max(9, int(fps * 0.34)),
+        "push_up": max(9, int(fps * 0.34)),
+        "zoom_blur": max(9, int(fps * 0.34)),
     }
     return mapping.get(name, max(6, int(fps * 0.25)))
 
@@ -1437,6 +1522,48 @@ def apply_transition(name: str, a: np.ndarray, b: np.ndarray, u: float) -> np.nd
     """Blend frame `a` (outgoing) → `b` (incoming) at progress u ∈ [0, 1]."""
     h, w, _ = a.shape
     u = clamp(u)
+
+    if name == "push_left" or name == "push_up":
+        # Paired depth push: outgoing scales subtly down & dims while incoming glides in
+        e = ease_out_expo(u)
+        sc_a = 1.0 - 0.06 * e
+        aw, ah = max(2, int(w * sc_a)), max(2, int(h * sc_a))
+        a_dim = cv2.resize(a, (aw, ah), interpolation=cv2.INTER_LINEAR)
+        a_bg = np.zeros_like(a)
+        oy, ox = (h - ah) // 2, (w - aw) // 2
+        a_bg[oy:oy + ah, ox:ox + aw] = (a_dim.astype(np.float32) * (1.0 - 0.45 * e)).astype(np.uint8)
+        if name == "push_left":
+            dx = int(w * (1.0 - e))
+            out = a_bg.copy()
+            if dx < w:
+                out[:, dx:] = b[:, :w - dx]
+            return out
+        dy = int(h * (1.0 - e))
+        out = a_bg.copy()
+        if dy < h:
+            out[dy:, :] = b[:h - dy, :]
+        return out
+
+    if name == "zoom_blur":
+        # Smooth camera punch-through crossfade (ideal for Veritasium diagram beats!)
+        e = ease_in_out_cubic(u)
+        sa = 1.0 + 0.12 * e
+        sb = 0.90 + 0.10 * e
+        aw, ah = int(w * sa), int(h * sa)
+        a_z = cv2.resize(a, (aw, ah), interpolation=cv2.INTER_LINEAR)[
+            (ah - h) // 2:(ah - h) // 2 + h, (aw - w) // 2:(aw - w) // 2 + w
+        ]
+        bw, bh = int(w * sb), int(h * sb)
+        b_pad = np.zeros_like(b)
+        b_z = cv2.resize(b, (bw, bh), interpolation=cv2.INTER_LINEAR)
+        oy, ox = (h - bh) // 2, (w - bw) // 2
+        b_pad[oy:oy + bh, ox:ox + bw] = b_z
+        k = int(1 + 11 * math.sin(math.pi * u))
+        if k >= 3:
+            k |= 1
+            a_z = cv2.GaussianBlur(a_z, (k, k), 0)
+            b_pad = cv2.GaussianBlur(b_pad, (k, k), 0)
+        return np.clip(a_z.astype(np.float32) * (1.0 - e) + b_pad.astype(np.float32) * e, 0, 255).astype(np.uint8)
 
     if name == "torn_wipe":
         # Jagged ripped-paper sweep revealing next scene with fibrous off-white tear rim + shadow!

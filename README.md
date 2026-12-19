@@ -58,7 +58,7 @@ Flags: `--preview` (fast 540p draft), `--no-tts` (silent timing check), `--no-sf
 ## Features
 
 - **11 Scene Templates:** `title_echo`, `halftone_dossier`, `article_highlight`, `marquee_focus`, `stat_slam`, `diagram_flow`, `diagram_rays`, `compare_cards`, `tile_slam`, `scramble_text`, `media_showcase`
-- **8 Signature Transitions:** `split_invert`, `torn_wipe` (ripped-paper edge reveal), `glitch_invert`, `ink_splatter`, `stretch_cut`, `whip_left`, `whip_right`, `flash_white` (+ `cut`)
+- **11 Signature Transitions:** `split_invert`, `torn_wipe`, `push_left`, `push_up`, `zoom_blur`, `glitch_invert`, `ink_splatter`, `stretch_cut`, `whip_left`, `whip_right`, `flash_white` (+ `cut`)
 - **Bundled Poster Font Pairings (SIL OFL):** `swiss` (`Space Grotesk` + `Anton` + `Inter` + `JetBrains Mono` + `UnifrakturMaguntia`), `editorial` (`Playfair Display` + `Bebas Neue` + `Inter` + `Space Mono`), `brutalist` (`Syne` + `Anton` + `Inter` + `Space Mono`)
 - **Tactile Paper & Framing:** Procedural warm newsprint fiber texture, torn-paper deckle edges with contact shadows, halftone dots, and subtle poster registration framing
 - **Live Video Clip Support:** Drop `.mp4` / `.webm` / `.mov` UI recordings or 3D turntables right into `assets/` and reference them with `"clip"` or `"image"`
