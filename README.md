@@ -2,7 +2,11 @@
 
 Basically a better video generator skill for AI CLIs & MCPs — fast, low-token, deterministic **30 fps** demo & explainer MP4s for **Claude Code**, **Hermes**, **Codex**, and any Agent Skills CLI.
 
-[![Knit Demo Preview](assets/knit_preview.gif)](assets/knit_demo.mp4)
+<p align="center">
+  <a href="assets/knit_demo.mp4">
+    <img src="assets/knit_preview.gif" alt="Knit Demo Preview" width="100%" />
+  </a>
+</p>
 
 > **[Watch / download the full 1080p 30 fps narrated demo (`assets/knit_demo.mp4`, 73 s, 10.9 MB)](assets/knit_demo.mp4)** — generated entirely by Knit itself.
 
