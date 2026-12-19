@@ -1,2 +1,62 @@
 # Knit
-Basically a better video generator skill for AI - MCP's
+
+Basically a better video generator skill for AI CLIs & MCPs — fast, low-token, deterministic 24 fps demo & explainer MP4s for **Claude Code**, **Hermes**, **Codex**, and any Agent Skills CLI.
+
+Instead of burning 10,000+ tokens generating React/Remotion/AE code, the agent writes a compact ~60-line `storyboard.json` and Knit's local Python scripts handle everything else: asset extraction, live browser/3D capture, `edge-tts` narration, word-highlight captions, transitions, diagrams, procedural SFX, and `loudnorm` MP4 rendering.
+
+## Install
+
+Requires **Python 3.10+** and **`ffmpeg` / `ffprobe`** on `PATH`.
+
+```bash
+git clone https://github.com/PTejasKr/Knit.git
+cd Knit
+pip install -r requirements.txt
+# Optional (only for capture_ui.py recording & 3D orbit):
+# pip install playwright
+
+# Windows (installs to ~/.claude, ~/.hermes, ~/.codex, ~/.agents)
+powershell -ExecutionPolicy Bypass -File install.ps1
+
+# macOS / Linux
+chmod +x install.sh && ./install.sh
+```
+
+## Quick Test
+
+```bash
+python scripts/render_video.py examples/sample_storyboard.json out_demo.mp4
+```
+
+## Workflow
+
+```bash
+# 1a. Extract images & keyframes from a project folder
+python "<SKILL_DIR>/scripts/extract_assets.py" ./my_project ./my_demo --extract-frames
+
+# 1b. OR capture live UI screenshots + walkthrough MP4 (reuses installed Chrome/Edge)
+python "<SKILL_DIR>/scripts/capture_ui.py" http://localhost:3000 ./my_demo --record
+
+# 1c. OR orbit a 3D WebGL / CAD viewer (4 angles + 3d_turntable.mp4)
+python "<SKILL_DIR>/scripts/capture_ui.py" http://localhost:3000/viewer ./my_demo --orbit --record
+
+# 2. Ask Claude Code / Hermes: "Use knit to write storyboard.json and render ./my_demo"
+# 3. Render (auto-sizes each scene to voiceover; supports .png/.jpg/.webp and live .mp4/.webm clips)
+python "<SKILL_DIR>/scripts/render_video.py" ./my_demo
+```
+
+Flags: `--preview` (fast 540p draft), `--no-tts` (silent timing check), `--no-sfx` (voiceover only).
+
+## Features
+
+- **11 Scene Templates:** `title_echo`, `halftone_dossier`, `article_highlight`, `marquee_focus`, `stat_slam`, `diagram_flow`, `diagram_rays`, `compare_cards`, `tile_slam`, `scramble_text`, `media_showcase`
+- **7 Signature Transitions:** `split_invert`, `glitch_invert`, `ink_splatter`, `stretch_cut`, `whip_left`, `whip_right`, `flash_white` (+ `cut`)
+- **Live Video Clip Support:** Drop `.mp4` / `.webm` / `.mov` UI recordings or 3D turntables right into `assets/` and reference them with `"clip"` or `"image"`
+- **Broadcast Audio:** Cached `edge-tts` narration, word-highlight captions, transition-synced procedural SFX, subtle ambient bed, and `ffmpeg loudnorm` mastering (−16 LUFS)
+- **Browser MCP Friendly:** Works natively alongside Playwright / Chrome DevTools / Puppeteer MCPs (see [`references/capture_guide.md`](references/capture_guide.md))
+
+See [`SKILL.md`](SKILL.md) for the compact schema and [`references/storyboard_guide.md`](references/storyboard_guide.md) for the 6-beat storytelling guide.
+
+## License
+
+See [LICENSE](LICENSE).

@@ -1,0 +1,14 @@
+# Render artifacts & local media
+.render_cache/
+.capture_tmp/
+__pycache__/
+*.pyc
+*.mp4
+*.webm
+*.mov
+*.wav
+*.mp3
+demo_video/
+mp4 files/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,1451 @@
+#!/usr/bin/env python3
+"""Knit — deterministic kinetic documentary & demo video renderer (24fps MP4).
+
+Blends dark editorial kinetic motion graphics (halftone cutouts, stacked echoes,
+bounding-box lock-ons, split-band invert wipes, glitch hits, highlighter zooms,
+giant numeral slams, card escalations, scramble text) with Veritasium-style
+progressive visual storytelling (drafting-grid flowcharts, signal/ray diagrams,
+curiosity-driven narration synced with word-level captions and subtle SFX).
+
+Usage:
+  python render_video.py <storyboard.json> <output.mp4> [--preview] [--no-tts] [--no-sfx]
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import math
+import os
+import random
+import shutil
+import subprocess
+import sys
+import wave
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+
+import cv2
+import numpy as np
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
+
+# ---------------------------------------------------------------------------
+# Color system & typography
+# ---------------------------------------------------------------------------
+PALETTE = {
+    "dark": (8, 9, 12),
+    "paper": (242, 241, 236),
+    "blueprint": (11, 16, 24),
+    "ink": (18, 20, 24),
+    "white": (246, 246, 244),
+    "muted": (152, 158, 168),
+    "green": (118, 185, 0),
+    "red": (204, 34, 42),
+    "amber": (245, 166, 35),
+    "yellow": (255, 224, 48),
+    "cyan": (41, 182, 246),
+}
+
+FONT_CANDIDATES = {
+    "impact": [
+        r"C:\Windows\Fonts\impact.ttf",
+        r"C:\Windows\Fonts\ARIALNB.TTF",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/System/Library/Fonts/Supplemental/Impact.ttf",
+    ],
+    "display": [
+        r"C:\Windows\Fonts\bahnschrift.ttf",
+        r"C:\Windows\Fonts\GOTHICB.TTF",
+        r"C:\Windows\Fonts\arialbd.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/System/Library/Fonts/Helvetica.ttc",
+    ],
+    "body": [
+        r"C:\Windows\Fonts\segoeuib.ttf",
+        r"C:\Windows\Fonts\arialbd.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/System/Library/Fonts/Helvetica.ttc",
+    ],
+    "regular": [
+        r"C:\Windows\Fonts\segoeui.ttf",
+        r"C:\Windows\Fonts\arial.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/System/Library/Fonts/Helvetica.ttc",
+    ],
+    "serif": [
+        r"C:\Windows\Fonts\georgiab.ttf",
+        r"C:\Windows\Fonts\cambriab.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
+        "/System/Library/Fonts/Supplemental/Georgia Bold.ttf",
+    ],
+    "gothic": [
+        r"C:\Windows\Fonts\gothicg_.ttf",
+        r"C:\Windows\Fonts\gothice_.ttf",
+        r"C:\Windows\Fonts\georgiab.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
+    ],
+    "mono": [
+        r"C:\Windows\Fonts\consolab.ttf",
+        r"C:\Windows\Fonts\consola.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
+        "/System/Library/Fonts/Menlo.ttc",
+    ],
+}
+
+
+@lru_cache(maxsize=256)
+def get_font(kind: str, size: int) -> ImageFont.FreeTypeFont:
+    size = max(10, int(size))
+    for path in FONT_CANDIDATES.get(kind, FONT_CANDIDATES["display"]):
+        if os.path.exists(path):
+            try:
+                return ImageFont.truetype(path, size)
+            except Exception:
+                continue
+    return ImageFont.load_default()
+
+
+def resolve_accent(name: str | None) -> tuple[int, int, int]:
+    if not name:
+        return PALETTE["green"]
+    if name.startswith("#") and len(name) == 7:
+        return (int(name[1:3], 16), int(name[3:5], 16), int(name[5:7], 16))
+    return PALETTE.get(name.lower(), PALETTE["green"])
+
+
+# ---------------------------------------------------------------------------
+# Easing helpers
+# ---------------------------------------------------------------------------
+def clamp(x: float, lo: float = 0.0, hi: float = 1.0) -> float:
+    return lo if x < lo else (hi if x > hi else x)
+
+
+def ease_out_cubic(t: float) -> float:
+    t = clamp(t)
+    return 1.0 - (1.0 - t) ** 3
+
+
+def ease_in_out_cubic(t: float) -> float:
+    t = clamp(t)
+    return 4 * t * t * t if t < 0.5 else 1 - ((-2 * t + 2) ** 3) / 2
+
+
+def ease_out_back(t: float, s: float = 1.5) -> float:
+    t = clamp(t)
+    return 1.0 + (s + 1.0) * (t - 1.0) ** 3 + s * (t - 1.0) ** 2
+
+
+def ease_out_expo(t: float) -> float:
+    t = clamp(t)
+    return 1.0 if t >= 1.0 else 1.0 - 2.0 ** (-10.0 * t)
+
+
+# ---------------------------------------------------------------------------
+# Image & styling helpers
+# ---------------------------------------------------------------------------
+def placeholder_image(label: str, w: int, h: int, accent: tuple[int, int, int]) -> Image.Image:
+    """Clean labeled wireframe slot card when a user asset hasn't been dropped in yet."""
+    img = Image.new("RGBA", (w, h), (18, 22, 30, 255))
+    d = ImageDraw.Draw(img)
+    step = max(24, min(w, h) // 10)
+    for x in range(0, w, step):
+        d.line([(x, 0), (x, h)], fill=(36, 44, 58, 255), width=1)
+    for y in range(0, h, step):
+        d.line([(0, y), (w, y)], fill=(36, 44, 58, 255), width=1)
+    d.rectangle([10, 10, w - 10, h - 10], outline=(*accent, 210), width=3)
+    d.line([(16, 16), (w - 16, h - 16)], fill=(60, 72, 92, 140), width=2)
+    d.line([(w - 16, 16), (16, h - 16)], fill=(60, 72, 92, 140), width=2)
+    f1 = get_font("mono", max(14, min(w, h) // 16))
+    f2 = get_font("regular", max(12, min(w, h) // 22))
+    txt = (label or "DROP IMAGE").upper()[:26]
+    tw = d.textlength(txt, font=f1)
+    d.rectangle([w // 2 - tw // 2 - 14, h // 2 - 28, w // 2 + tw // 2 + 14, h // 2 + 28],
+                fill=(10, 12, 16, 225), outline=(*accent, 220), width=2)
+    d.text((w // 2 - tw // 2, h // 2 - 18), txt, fill=PALETTE["white"], font=f1)
+    sub = "place in assets/"
+    sw = d.textlength(sub, font=f2)
+    d.text((w // 2 - sw // 2, h // 2 + 40), sub, fill=PALETTE["muted"], font=f2)
+    return img
+
+
+VIDEO_EXTS = {".mp4", ".mov", ".webm", ".mkv"}
+
+
+class AssetCache:
+    def __init__(self, assets_dir: Path):
+        self.assets_dir = assets_dir
+        self._raw: dict[str, Image.Image | None] = {}
+        self._fit: dict[tuple, Image.Image] = {}
+        self._caps: dict[str, tuple[cv2.VideoCapture, float, float]] = {}
+
+    def _resolve(self, name: str | None) -> Path | None:
+        if not name:
+            return None
+        p = Path(name)
+        if not p.is_absolute():
+            p = self.assets_dir / name
+        return p if (p.exists() and p.is_file()) else None
+
+    def is_video(self, name: str | None) -> bool:
+        p = self._resolve(name)
+        return bool(p and p.suffix.lower() in VIDEO_EXTS)
+
+    def _video_frame(self, name: str, t: float) -> Image.Image | None:
+        p = self._resolve(name)
+        if p is None:
+            return None
+        key = str(p)
+        if key not in self._caps:
+            cap = cv2.VideoCapture(key)
+            fps = cap.get(cv2.CAP_PROP_FPS) or 24.0
+            n_fr = cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0
+            dur = (n_fr / fps) if (fps > 0 and n_fr > 0) else 0.0
+            self._caps[key] = (cap, fps, dur)
+        cap, fps, dur = self._caps[key]
+        if dur <= 0.05:
+            return None
+        lt = t % dur
+        cap.set(cv2.CAP_PROP_POS_MSEC, lt * 1000.0)
+        ok, fr = cap.read()
+        if not ok:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+            ok, fr = cap.read()
+        if not ok:
+            return None
+        return Image.fromarray(cv2.cvtColor(fr, cv2.COLOR_BGR2RGB)).convert("RGBA")
+
+    def get(self, name: str | None) -> Image.Image | None:
+        if not name:
+            return None
+        if self.is_video(name):
+            return self._video_frame(name, 0.0)
+        if name in self._raw:
+            return self._raw[name]
+        p = self._resolve(name)
+        if p is not None:
+            try:
+                im = Image.open(p).convert("RGBA")
+                self._raw[name] = im
+                return im
+            except Exception:
+                pass
+        self._raw[name] = None
+        return None
+
+    def fit(self, name: str | None, tw: int, th: int, mode: str = "cover",
+            accent: tuple[int, int, int] = PALETTE["green"]) -> Image.Image:
+        key = (name, tw, th, mode, accent)
+        if key in self._fit:
+            return self._fit[key]
+        im = self.get(name)
+        if im is None:
+            out = placeholder_image(name or "ASSET SLOT", tw, th, accent)
+        elif mode == "contain":
+            out = im.copy()
+            out.thumbnail((tw, th), Image.Resampling.LANCZOS)
+        else:
+            out = ImageOps.fit(im, (tw, th), method=Image.Resampling.LANCZOS)
+        self._fit[key] = out
+        return out
+
+    def fit_at(self, name: str | None, tw: int, th: int, t: float, mode: str = "cover",
+               accent: tuple[int, int, int] = PALETTE["green"]) -> Image.Image:
+        """Like fit(), but advances live .mp4/.webm/.mov clips smoothly at timestamp t."""
+        if name and self.is_video(name):
+            fr = self._video_frame(name, t)
+            if fr is not None:
+                if mode == "contain":
+                    fr.thumbnail((tw, th), Image.Resampling.BILINEAR)
+                    return fr
+                return ImageOps.fit(fr, (tw, th), method=Image.Resampling.BILINEAR)
+        return self.fit(name, tw, th, mode, accent)
+
+    def close(self):
+        for cap, _, _ in self._caps.values():
+            try:
+                cap.release()
+            except Exception:
+                pass
+        self._caps.clear()
+
+    def list_available(self) -> list[str]:
+        if not self.assets_dir.exists():
+            return []
+        out = []
+        for f in sorted(self.assets_dir.iterdir()):
+            if f.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".bmp"}:
+                out.append(f.name)
+        return out
+
+
+def make_stroke_echo(rgba: Image.Image, stroke_px: int = 8,
+                     stroke_color: tuple[int, int, int] = (246, 246, 244)) -> Image.Image:
+    """Create a solid silhouette stroke behind an image (cutout card or alpha subject)."""
+    w, h = rgba.size
+    pad = stroke_px * 2
+    out = Image.new("RGBA", (w + pad * 2, h + pad * 2), (0, 0, 0, 0))
+    alpha = rgba.split()[-1]
+    dilated = alpha.filter(ImageFilter.MaxFilter(stroke_px * 2 + 1))
+    bg = Image.new("RGBA", (w + pad * 2, h + pad * 2), (*stroke_color, 255))
+    mask = Image.new("L", (w + pad * 2, h + pad * 2), 0)
+    mask.paste(dilated, (pad, pad))
+    out.paste(bg, (0, 0), mask)
+    out.paste(rgba, (pad, pad), rgba)
+    return out
+
+
+def halftone_bw(img: Image.Image, dot: int = 6) -> Image.Image:
+    """Crisp editorial halftone dot-matrix monochrome treatment (V1 0:10 aesthetic)."""
+    gray = np.array(img.convert("L"), dtype=np.float32)
+    h, w = gray.shape
+    # Slight S-curve contrast push
+    gray = np.clip((gray - 115.0) * 1.45 + 128.0, 0, 255)
+    out = np.full((h, w), 10, dtype=np.uint8)
+    for y in range(0, h, dot):
+        for x in range(0, w, dot):
+            cell = gray[y:min(y + dot, h), x:min(x + dot, w)]
+            lum = float(cell.mean()) / 255.0
+            r = int((lum ** 0.85) * (dot * 0.58))
+            if r > 0:
+                cv2.circle(out, (x + dot // 2, y + dot // 2), r, 246, -1, lineType=cv2.LINE_AA)
+    return Image.fromarray(out, mode="L").convert("RGB")
+
+
+def draw_grid_bg(w: int, h: int, bg: tuple[int, int, int], line_col: tuple[int, int, int],
+                 step: int = 64) -> Image.Image:
+    img = Image.new("RGB", (w, h), bg)
+    d = ImageDraw.Draw(img)
+    for x in range(0, w, step):
+        d.line([(x, 0), (x, h)], fill=line_col, width=1)
+    for y in range(0, h, step):
+        d.line([(0, y), (w, y)], fill=line_col, width=1)
+    # Subtle major crosshair ticks
+    maj = step * 4
+    tick_col = tuple(min(255, c + 18) if bg[0] < 128 else max(0, c - 26) for c in line_col)
+    for x in range(0, w, maj):
+        for y in range(0, h, maj):
+            d.line([(x - 6, y), (x + 6, y)], fill=tick_col, width=1)
+            d.line([(x, y - 6), (x, y + 6)], fill=tick_col, width=1)
+    return img
+
+
+def make_vignette(w: int, h: int, strength: float = 0.55) -> np.ndarray:
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    nx = (xx - w * 0.5) / (w * 0.55)
+    ny = (yy - h * 0.5) / (h * 0.6)
+    r2 = nx * nx + ny * ny
+    mask = 1.0 - np.clip(r2 * strength, 0.0, 0.78)
+    return mask[:, :, None]
+
+
+def draw_marquee_box(d: ImageDraw.ImageDraw, box: tuple[int, int, int, int],
+                     color: tuple[int, int, int] = (246, 246, 244), width: int = 2,
+                     handle: int = 7, corner_tag: tuple[int, int, int] | None = None):
+    x1, y1, x2, y2 = box
+    d.rectangle([x1, y1, x2, y2], outline=color, width=width)
+    mx, my = (x1 + x2) // 2, (y1 + y2) // 2
+    for px, py in [(x1, y1), (x2, y1), (x1, y2), (x2, y2), (mx, y1), (mx, y2), (x1, my), (x2, my)]:
+        d.rectangle([px - handle, py - handle, px + handle, py + handle], fill=color, outline=(0, 0, 0), width=1)
+    if corner_tag:
+        d.rectangle([x1, y1, x1 + min(42, max(16, (x2 - x1) // 6)), y1 + 10], fill=corner_tag)
+
+
+def wrap_text(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.FreeTypeFont, max_w: int) -> list[str]:
+    words = text.split()
+    lines, cur = [], ""
+    for wd in words:
+        cand = (cur + " " + wd).strip()
+        if draw.textlength(cand, font=font) <= max_w or not cur:
+            cur = cand
+        else:
+            lines.append(cur)
+            cur = wd
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+def draw_text_centered(d: ImageDraw.ImageDraw, cx: int, cy: int, text: str,
+                       font: ImageFont.FreeTypeFont, fill: tuple[int, int, int]):
+    bbox = d.textbbox((0, 0), text, font=font)
+    tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+    d.text((cx - tw / 2 - bbox[0], cy - th / 2 - bbox[1]), text, font=font, fill=fill)
+
+
+# ---------------------------------------------------------------------------
+# TTS & Word Timing (edge-tts with graceful fallback)
+# ---------------------------------------------------------------------------
+async def _synth_edge(text: str, out_mp3: Path, voice: str, rate: str) -> list[dict[str, Any]]:
+    import edge_tts
+    comm = edge_tts.Communicate(text=text, voice=voice, rate=rate)
+    words: list[dict[str, Any]] = []
+    with open(out_mp3, "wb") as f:
+        async for chunk in comm.stream():
+            if chunk["type"] == "audio":
+                f.write(chunk["data"])
+            elif chunk["type"] == "WordBoundary":
+                words.append({
+                    "word": chunk["text"],
+                    "start": chunk["offset"] / 1e7,
+                    "end": (chunk["offset"] + chunk["duration"]) / 1e7,
+                })
+    return words
+
+
+def probe_duration(path: Path) -> float:
+    try:
+        r = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+             "-of", "default=noprint_wrappers=1:nokey=1", str(path)],
+            capture_output=True, text=True, timeout=15,
+        )
+        return float(r.stdout.strip() or 0.0)
+    except Exception:
+        return 0.0
+
+
+def synthesize_scene_audio(scenes: list[dict], work_dir: Path, voice: str, rate: str,
+                           use_tts: bool) -> list[dict]:
+    """Attach audio_path, word timings, and zero-dead-air duration to each scene."""
+    audio_dir = work_dir / "tts"
+    audio_dir.mkdir(parents=True, exist_ok=True)
+    results = []
+    for i, sc in enumerate(scenes):
+        narr = (sc.get("narration") or "").strip()
+        explicit_dur = sc.get("duration")
+        rec = {"audio": None, "words": [], "duration": float(explicit_dur or 3.5)}
+
+        if narr and use_tts:
+            import hashlib
+            hkey = hashlib.md5(f"{voice}|{rate}|{narr}".encode("utf-8")).hexdigest()[:10]
+            mp3 = audio_dir / f"s{i:02d}_{hkey}.mp3"
+            meta_json = audio_dir / f"s{i:02d}_{hkey}.json"
+            try:
+                if mp3.exists() and meta_json.exists() and mp3.stat().st_size > 500:
+                    words = json.loads(meta_json.read_text(encoding="utf-8"))
+                else:
+                    words = asyncio.run(_synth_edge(narr, mp3, voice=voice, rate=rate))
+                    meta_json.write_text(json.dumps(words), encoding="utf-8")
+                dur = probe_duration(mp3)
+                if dur > 0.2:
+                    if not words:
+                        # Fallback word timings when edge-tts omits WordBoundary events
+                        toks = narr.split()
+                        dt = dur / max(1, len(toks))
+                        words = [{"word": w, "start": j * dt, "end": (j + 1) * dt} for j, w in enumerate(toks)]
+                        meta_json.write_text(json.dumps(words), encoding="utf-8")
+                    rec["audio"] = mp3
+                    rec["words"] = words
+                    # Tighten slightly so narration drives pace with zero dead air
+                    rec["duration"] = max(float(explicit_dur or 0.0), dur + 0.18)
+                else:
+                    raise RuntimeError("Empty TTS output")
+            except Exception as e:
+                print(f"  [tts fallback scene {i}] {e}", file=sys.stderr)
+                rec["duration"] = max(float(explicit_dur or 0.0), max(2.2, len(narr.split()) / 2.8))
+        elif narr:
+            # Estimate word timings evenly for silent/caption preview
+            est_dur = max(float(explicit_dur or 0.0), max(2.2, len(narr.split()) / 2.7))
+            toks = narr.split()
+            dt = est_dur / max(1, len(toks))
+            rec["duration"] = est_dur
+            rec["words"] = [{"word": w, "start": j * dt, "end": (j + 1) * dt} for j, w in enumerate(toks)]
+        results.append(rec)
+    return results
+
+
+# ---------------------------------------------------------------------------
+# Procedural SFX + ambient documentary bed
+# ---------------------------------------------------------------------------
+def build_audio_track(out_wav: Path, total_dur: float, scene_starts: list[float],
+                      scene_meta: list[dict], tts_recs: list[dict],
+                      enable_sfx: bool = True, enable_bed: bool = True) -> None:
+    sr = 48000
+    n = max(sr, int(total_dur * sr) + sr // 2)
+    mix = np.zeros(n, dtype=np.float32)
+
+    # 1. Soft dark documentary pulse bed (ultra subtle, ducked under VO)
+    if enable_bed:
+        t = np.arange(n, dtype=np.float32) / sr
+        drone = 0.030 * np.sin(2 * np.pi * 55.0 * t) + 0.016 * np.sin(2 * np.pi * 82.41 * t)
+        pulse = 0.55 + 0.45 * np.sin(2 * np.pi * 0.65 * t)
+        # Gentle fade-in/out
+        env = np.minimum(1.0, t / 0.6) * np.minimum(1.0, np.maximum(0.0, (total_dur - t) / 0.9))
+        mix += drone * pulse * env
+
+    # 2. Transition SFX snapped exactly to cut frames
+    if enable_sfx:
+        rng = np.random.default_rng(42)
+
+        def add_wave(start_s: float, sig: np.ndarray, gain: float = 1.0):
+            i0 = int(max(0, start_s * sr))
+            i1 = min(n, i0 + len(sig))
+            if i1 > i0:
+                mix[i0:i1] += sig[: i1 - i0] * gain
+
+        for idx, (t0, sc) in enumerate(zip(scene_starts, scene_meta)):
+            if idx == 0:
+                # Subtle opening sub hit
+                lt = np.linspace(0, 0.35, int(0.35 * sr), endpoint=False)
+                add_wave(0.02, np.sin(2 * np.pi * (85 * np.exp(-lt * 6)) * lt) * np.exp(-lt * 8), 0.16)
+                continue
+            tr = sc.get("transition", "split_invert")
+            if tr in ("split_invert", "whip_left", "whip_right", "stretch_cut", "ink_splatter"):
+                dur = 0.24
+                lt = np.linspace(0, dur, int(dur * sr), endpoint=False)
+                noise = rng.normal(0, 1, len(lt)).astype(np.float32)
+                # Simple bandpass-like moving average smoothing
+                k = 18
+                smooth = np.convolve(noise, np.ones(k) / k, mode="same")
+                whoosh = smooth * np.sin(np.pi * lt / dur) ** 1.4
+                sub = np.sin(2 * np.pi * (110 * np.exp(-lt * 9)) * lt) * np.exp(-lt * 12)
+                add_wave(max(0.0, t0 - 0.10), whoosh, 0.26)
+                add_wave(t0, sub, 0.15)
+            elif tr == "glitch_invert":
+                dur = 0.14
+                lt = np.linspace(0, dur, int(dur * sr), endpoint=False)
+                chirp = np.sign(np.sin(2 * np.pi * (320 + 1800 * lt / dur) * lt)) * np.exp(-lt * 18)
+                add_wave(t0 - 0.02, chirp.astype(np.float32), 0.08)
+            elif tr == "flash_white":
+                dur = 0.10
+                lt = np.linspace(0, dur, int(dur * sr), endpoint=False)
+                tick = np.sin(2 * np.pi * 1200 * lt) * np.exp(-lt * 35)
+                add_wave(t0, tick.astype(np.float32), 0.10)
+
+            # Extra bass impact on stat_slam / tile_slam
+            if sc.get("type") in ("stat_slam", "tile_slam"):
+                dur = 0.42
+                lt = np.linspace(0, dur, int(dur * sr), endpoint=False)
+                boom = np.sin(2 * np.pi * (95 * np.exp(-lt * 7)) * lt) * np.exp(-lt * 7)
+                add_wave(t0 + 0.02, boom.astype(np.float32), 0.22)
+
+    # 3. Mix scene narration tracks cleanly
+    for t0, rec in zip(scene_starts, tts_recs):
+        ap = rec.get("audio")
+        if not ap or not Path(ap).exists():
+            continue
+        tmp_wav = Path(ap).with_suffix(".wav")
+        subprocess.run(
+            ["ffmpeg", "-y", "-v", "error", "-i", str(ap), "-ac", "1", "-ar", str(sr), str(tmp_wav)],
+            check=False,
+        )
+        if not tmp_wav.exists():
+            continue
+        try:
+            with wave.open(str(tmp_wav), "rb") as w:
+                pcm = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).astype(np.float32) / 32768.0
+            i0 = int(t0 * sr)
+            i1 = min(n, i0 + len(pcm))
+            if i1 > i0:
+                mix[i0:i1] += pcm[: i1 - i0] * 0.96
+        except Exception:
+            pass
+
+    # Soft limiter to avoid clipping
+    peak = float(np.max(np.abs(mix))) if len(mix) else 1.0
+    if peak > 0.95:
+        mix = np.tanh(mix / peak * 1.15) * 0.92
+    pcm16 = np.clip(mix * 32767.0, -32768, 32767).astype(np.int16)
+    with wave.open(str(out_wav), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(sr)
+        w.writeframes(pcm16.tobytes())
+
+
+# ---------------------------------------------------------------------------
+# Scene Renderers (returns RGB numpy uint8 array HxWx3)
+# ---------------------------------------------------------------------------
+class Renderer:
+    def __init__(self, w: int, h: int, fps: int, assets: AssetCache, global_accent: str = "green"):
+        self.w = w
+        self.h = h
+        self.fps = fps
+        self.assets = assets
+        self.global_accent = global_accent
+        self.s = min(w / 1920.0, h / 1080.0)  # Scale factor relative to 1080p
+        self.is_vertical = h > w
+        self.vig = make_vignette(w, h, 0.45)
+        self.dark_grid = draw_grid_bg(w, h, PALETTE["blueprint"], (24, 34, 48), int(64 * self.s))
+        self.paper_grid = draw_grid_bg(w, h, PALETTE["paper"], (220, 218, 210), int(64 * self.s))
+        self._img_cache: dict[tuple, Image.Image] = {}
+        self.rng = np.random.default_rng(1234)
+        # Precompute subtle full-res film grain (int16) & vignette once for fast per-frame finish
+        self._grain = self.rng.integers(-4, 5, (h, w, 1), dtype=np.int16)
+        self._vig_u8 = np.clip(self.vig * 255.0, 0, 255).astype(np.uint8)
+        self._vig_3 = np.repeat(self._vig_u8, 3, axis=2)
+
+    def _cached(self, key: tuple, builder):
+        if key not in self._img_cache:
+            self._img_cache[key] = builder()
+        return self._img_cache[key]
+
+    def _finish(self, img: Image.Image, add_vig: bool = False, grain: bool = True) -> np.ndarray:
+        arr = np.asarray(img.convert("RGB"), dtype=np.uint8)
+        if add_vig:
+            arr = cv2.multiply(arr, self._vig_3, scale=1.0 / 255.0)
+        if grain:
+            arr = np.clip(arr.astype(np.int16) + self._grain, 0, 255).astype(np.uint8)
+        return arr
+
+    def render_scene(self, sc: dict, t: float, dur: float, words: list[dict],
+                     show_captions: bool = True) -> np.ndarray:
+        stype = sc.get("type", "media_showcase")
+        p = clamp(t / max(0.001, dur))
+        accent = resolve_accent(sc.get("accent") or self.global_accent)
+
+        fn = getattr(self, f"scene_{stype}", self.scene_media_showcase)
+        frame = fn(sc, t, p, dur, accent)
+
+        if show_captions and words and stype not in ("scramble_text",):
+            frame = self._overlay_captions(frame, words, t, accent)
+        return frame
+
+    def _overlay_captions(self, frame: np.ndarray, words: list[dict], t: float,
+                          accent: tuple[int, int, int]) -> np.ndarray:
+        # Show sliding window of 6 words centered near current spoken word
+        active_idx = 0
+        for i, wd in enumerate(words):
+            if t >= wd["start"] - 0.04:
+                active_idx = i
+        win = 6
+        start_i = (active_idx // win) * win
+        chunk = words[start_i:start_i + win]
+        if not chunk:
+            return frame
+
+        img = Image.fromarray(frame).convert("RGBA")
+        ov = Image.new("RGBA", (self.w, self.h), (0, 0, 0, 0))
+        d = ImageDraw.Draw(ov)
+        fnt = get_font("body", int(34 * self.s))
+        space = int(16 * self.s)
+        widths = [d.textlength(c["word"], font=fnt) for c in chunk]
+        total_w = sum(widths) + space * (len(chunk) - 1)
+        y = int(self.h * (0.86 if not self.is_vertical else 0.80))
+        x = int((self.w - total_w) / 2)
+        pad_x, pad_y = int(18 * self.s), int(10 * self.s)
+        # Sleek dark pill backdrop
+        d.rounded_rectangle([x - pad_x, y - pad_y, x + total_w + pad_x, y + int(44 * self.s) + pad_y],
+                            radius=int(10 * self.s), fill=(8, 9, 12, 200))
+        cur_x = x
+        for j, c in enumerate(chunk):
+            is_act = (start_i + j) == active_idx
+            tw = widths[j]
+            if is_act:
+                d.rounded_rectangle([cur_x - int(6 * self.s), y - int(2 * self.s),
+                                     cur_x + tw + int(6 * self.s), y + int(44 * self.s)],
+                                    radius=int(6 * self.s), fill=(*accent, 235))
+                lum = 0.299 * accent[0] + 0.587 * accent[1] + 0.114 * accent[2]
+                tc = (10, 12, 16, 255) if lum > 140 else (255, 255, 255, 255)
+            else:
+                tc = (232, 234, 238, 220)
+            d.text((cur_x, y + int(1 * self.s)), c["word"], font=fnt, fill=tc)
+            cur_x += tw + space
+        return np.asarray(Image.alpha_composite(img, ov).convert("RGB"), dtype=np.uint8)
+
+    # --- Scene 1: title_echo (V1 0:02, V2 0:04.5) ---
+    def scene_title_echo(self, sc, t, p, dur, accent):
+        img = Image.new("RGBA", (self.w, self.h), (*PALETTE["dark"], 255))
+        d = ImageDraw.Draw(img)
+        # Subtle corner frame ticks
+        pad = int(42 * self.s)
+        d.line([(pad, pad), (pad + int(36 * self.s), pad)], fill=(65, 72, 84, 255), width=2)
+        d.line([(pad, pad), (pad, pad + int(36 * self.s))], fill=(65, 72, 84, 255), width=2)
+
+        # Left display title
+        title = sc.get("title", "DEMO")
+        sub = sc.get("subtitle", "")
+        tx_in = ease_out_expo(min(1.0, t / 0.55))
+        f_big = get_font("display", int(136 * self.s))
+        f_sub = get_font("mono", int(28 * self.s))
+        left_x = int(self.w * 0.07 - (1 - tx_in) * 80 * self.s)
+        lines = wrap_text(d, title, f_big, int(self.w * (0.48 if not self.is_vertical else 0.84)))
+        ty = int(self.h * (0.27 if not self.is_vertical else 0.14))
+        for idx, ln in enumerate(lines[:3]):
+            d.text((left_x, ty + idx * int(130 * self.s)), ln, font=f_big, fill=PALETTE["white"])
+        if sub:
+            sy = ty + len(lines[:3]) * int(130 * self.s) + int(22 * self.s)
+            d.rectangle([left_x, sy + int(4 * self.s), left_x + int(34 * self.s), sy + int(26 * self.s)], fill=accent)
+            d.text((left_x + int(48 * self.s), sy - int(2 * self.s)), sub.upper(), font=f_sub, fill=PALETTE["muted"])
+
+        # Right stacked stroke-echo cutout card (signature V1 0:02!)
+        hw = int(self.w * (0.36 if not self.is_vertical else 0.72))
+        hh = int(self.h * (0.64 if not self.is_vertical else 0.42))
+        stroke_col = resolve_accent(sc.get("stroke", "white")) if sc.get("stroke") else PALETTE["white"]
+        card = self._cached(("echo", sc.get("image"), hw, hh, stroke_col),
+                            lambda: make_stroke_echo(
+                                self.assets.fit(sc.get("image"), hw, hh, "cover", accent),
+                                stroke_px=max(5, int(10 * self.s)), stroke_color=stroke_col))
+        def _build_echo(alpha_scale: float):
+            ec = make_stroke_echo(
+                ImageOps.grayscale(self.assets.fit(sc.get("image"), hw, hh, "cover", accent)).convert("RGBA"),
+                stroke_px=max(5, int(10 * self.s)), stroke_color=(245, 245, 245),
+            )
+            ec.putalpha(ec.split()[-1].point(lambda a, s=alpha_scale: int(a * s)))
+            return ec
+
+        echo_near = self._cached(("echo_blk_1", sc.get("image"), hw, hh), lambda: _build_echo(0.55))
+        echo_far = self._cached(("echo_blk_2", sc.get("image"), hw, hh), lambda: _build_echo(0.35))
+
+        cx = int(self.w * (0.54 if not self.is_vertical else 0.14))
+        cy = int(self.h * (0.14 if not self.is_vertical else 0.38))
+        slide = ease_out_expo(min(1.0, t / 0.65))
+        drift = int(p * 18 * self.s)
+        for k in range(3, 0, -1):
+            ox = cx - int(k * 48 * self.s * slide) - drift // (k + 1)
+            oy = cy + int(k * 10 * self.s * slide)
+            img.alpha_composite(echo_near if k == 1 else echo_far, (ox, oy))
+        img.alpha_composite(card, (cx - drift, cy))
+
+        # Red/accent target lock-on marquee on foreground card
+        if t > 0.25:
+            lp = ease_out_cubic((t - 0.25) / 0.35)
+            bx1 = cx - drift + int(hw * 0.24)
+            by1 = cy + int(hh * 0.18)
+            bx2 = bx1 + int(hw * 0.56 * lp)
+            by2 = by1 + int(hh * 0.52 * lp)
+            draw_marquee_box(d, (bx1, by1, bx2, by2), color=PALETTE["red"], width=max(2, int(3 * self.s)),
+                             handle=int(5 * self.s), corner_tag=PALETTE["red"])
+        return self._finish(img, add_vig=True)
+
+    # --- Scene 2: halftone_dossier (V1 0:10, V2 0:13.5) ---
+    def scene_halftone_dossier(self, sc, t, p, dur, accent):
+        img = Image.new("RGB", (self.w, self.h), PALETTE["dark"])
+        d = ImageDraw.Draw(img)
+        hdr = (sc.get("title") or "CLASSIFIED").upper()
+        f_hdr = get_font("gothic", int(152 * self.s))
+        # Subtle giant red/accent gothic banner behind subject
+        hx = int(self.w * 0.05 + p * 22 * self.s)
+        d.text((hx, int(self.h * 0.07)), hdr[:14], font=f_hdr, fill=accent)
+
+        # Crisp dossier body lines
+        body = sc.get("subtitle") or "Internal engineering breakdown — key architecture, constraints, and real-world evidence."
+        f_body = get_font("body", int(34 * self.s))
+        lines = wrap_text(d, body, f_body, int(self.w * 0.39))
+        for i, ln in enumerate(lines[:6]):
+            d.text((int(self.w * 0.06), int(self.h * 0.37) + i * int(46 * self.s)), ln,
+                   font=f_body, fill=(234, 236, 240))
+
+        # Halftone cutout on right/center
+        pw = int(self.w * (0.48 if not self.is_vertical else 0.78))
+        ph = int(self.h * (0.78 if not self.is_vertical else 0.48))
+        ht = self._cached(("ht", sc.get("image"), pw, ph),
+                          lambda: halftone_bw(self.assets.fit(sc.get("image"), pw, ph, "cover", accent),
+                                              dot=max(5, int(7 * self.s))))
+        z = 1.0 + 0.06 * p
+        zw, zh = int(pw * z), int(ph * z)
+        ht_z = ht.resize((zw, zh), Image.Resampling.BILINEAR)
+        px = int(self.w * (0.48 if not self.is_vertical else 0.11))
+        py = int(self.h * (0.14 if not self.is_vertical else 0.36))
+        img.paste(ht_z.crop((int((zw - pw) / 2), int((zh - ph) / 2), int((zw + pw) / 2), int((zh + ph) / 2))), (px, py))
+        d = ImageDraw.Draw(img)
+        draw_marquee_box(d, (px, py, px + pw, py + ph), color=(235, 235, 235), width=2, handle=int(6 * self.s))
+        return self._finish(img, add_vig=True)
+
+    # --- Scene 3: article_highlight (V1 0:16, 1:02, V2 0:02.3) ---
+    def scene_article_highlight(self, sc, t, p, dur, accent):
+        img = self.paper_grid.copy()
+        d = ImageDraw.Draw(img)
+        headline = sc.get("title") or "How One Small Change Unlocked 10x Faster Results"
+        highlight_words = (sc.get("highlight") or headline.split()[0:3])
+        if isinstance(highlight_words, str):
+            highlight_words = highlight_words.split()
+        hl_set = {w.lower().strip(".,?!:") for w in highlight_words}
+        source = sc.get("source") or "PROJECT REPORT • LIVE DEMO"
+        meta = sc.get("subtitle") or "Key finding verified from real production screenshots"
+
+        # Animate gentle zoom-in
+        margin_x = int(self.w * 0.12)
+        top_y = int(self.h * 0.13)
+        f_src = get_font("mono", int(24 * self.s))
+        f_hl = get_font("display", int(62 * self.s))
+        f_meta = get_font("regular", int(26 * self.s))
+
+        d.text((margin_x, top_y), source.upper(), font=f_src, fill=(90, 95, 105))
+        d.line([(margin_x, top_y + int(36 * self.s)), (self.w - margin_x, top_y + int(36 * self.s))],
+               fill=(195, 192, 184), width=2)
+
+        # Draw headline with animated highlighter sweep
+        sweep = ease_out_cubic(min(1.0, max(0.0, (t - 0.15) / 0.85)))
+        lines = wrap_text(d, headline, f_hl, self.w - margin_x * 2)
+        hy = top_y + int(56 * self.s)
+        hl_col = resolve_accent(sc.get("accent") or "amber")
+        for ln in lines[:3]:
+            cx = margin_x
+            for wd in ln.split():
+                ww = d.textlength(wd + " ", font=f_hl)
+                if wd.lower().strip(".,?!:") in hl_set:
+                    bar_w = int((ww - int(8 * self.s)) * sweep)
+                    if bar_w > 2:
+                        d.rectangle([cx - int(4 * self.s), hy + int(6 * self.s),
+                                     cx + bar_w, hy + int(68 * self.s)], fill=hl_col)
+                d.text((cx, hy), wd, font=f_hl, fill=PALETTE["ink"])
+                cx += ww
+            hy += int(76 * self.s)
+        d.text((margin_x, hy + int(10 * self.s)), meta, font=f_meta, fill=(90, 95, 105))
+
+        # Hero photo/clip below headline with circular target reticle
+        img_y = hy + int(74 * self.s)
+        img_w = self.w - margin_x * 2
+        img_h = max(int(200 * self.s), int(self.h * 0.80) - img_y)
+        media_name = sc.get("clip") or sc.get("image")
+        hero = self.assets.fit_at(media_name, img_w, img_h, t, "cover", hl_col).convert("RGB")
+        # Gentle push-in inside the frame
+        z = 1.0 + 0.08 * p
+        zh_im = hero.resize((int(img_w * z), int(img_h * z)), Image.Resampling.BILINEAR)
+        crop_x = int((zh_im.width - img_w) / 2)
+        crop_y = int((zh_im.height - img_h) / 2)
+        img.paste(zh_im.crop((crop_x, crop_y, crop_x + img_w, crop_y + img_h)), (margin_x, img_y))
+        d = ImageDraw.Draw(img)
+        d.rectangle([margin_x, img_y, margin_x + img_w, img_y + img_h], outline=PALETTE["ink"], width=3)
+
+        # Animated target reticle locking onto hero center
+        rp = ease_out_cubic(min(1.0, max(0.0, (t - 0.45) / 0.5)))
+        if rp > 0.05:
+            rcx = margin_x + int(img_w * sc.get("focus_x", 0.5))
+            rcy = img_y + int(img_h * sc.get("focus_y", 0.5))
+            rr = int((130 - 52 * rp) * self.s)
+            d.ellipse([rcx - rr, rcy - rr, rcx + rr, rcy + rr], outline=(255, 255, 255), width=max(2, int(4 * self.s)))
+            d.line([(rcx - rr - 14, rcy), (rcx - rr + 12, rcy)], fill=hl_col, width=3)
+            d.line([(rcx + rr - 12, rcy), (rcx + rr + 14, rcy)], fill=hl_col, width=3)
+            d.line([(rcx, rcy - rr - 14), (rcx, rcy - rr + 12)], fill=hl_col, width=3)
+            d.line([(rcx, rcy + rr - 12), (rcx, rcy + rr + 14)], fill=hl_col, width=3)
+
+        return self._finish(img, add_vig=False, grain=True)
+
+    # --- Scene 4: marquee_focus (V1 0:14, 0:31, 0:42) — supports live MP4/WebM clips! ---
+    def scene_marquee_focus(self, sc, t, p, dur, accent):
+        img_name = sc.get("clip") or sc.get("image")
+        bg = self._cached(
+            ("mf_bg", img_name, self.w, self.h),
+            lambda: Image.eval(
+                self.assets.fit(img_name, self.w, self.h, "cover", accent).convert("RGB").filter(ImageFilter.GaussianBlur(14)),
+                lambda v: int(v * 0.28),
+            ),
+        ).copy()
+        d = ImageDraw.Draw(bg)
+
+        # Crisp centered focus window framed by animated marquee handles
+        fw = int(self.w * (0.68 if not self.is_vertical else 0.86))
+        fh = int(self.h * (0.62 if not self.is_vertical else 0.46))
+        fy = int(self.h * (0.15 if not self.is_vertical else 0.22))
+        open_p = ease_out_expo(min(1.0, t / 0.45))
+        cfw, cfh = max(40, int(fw * (0.6 + 0.4 * open_p))), max(40, int(fh * (0.6 + 0.4 * open_p)))
+        cfx, cfy = (self.w - cfw) // 2, fy + (fh - cfh) // 2
+
+        if self.assets.is_video(img_name):
+            card = self.assets.fit_at(img_name, fw, fh, t, "cover", accent).convert("RGB")
+        else:
+            card = self._cached(("mf_card", img_name, fw, fh),
+                                lambda: self.assets.fit(img_name, fw, fh, "cover", accent).convert("RGB"))
+        z = 1.0 + 0.05 * p
+        zc = card.resize((int(fw * z), int(fh * z)), Image.Resampling.BILINEAR)
+        bg.paste(zc.crop(((zc.width - cfw) // 2, (zc.height - cfh) // 2,
+                          (zc.width + cfw) // 2, (zc.height + cfh) // 2)), (cfx, cfy))
+        d = ImageDraw.Draw(bg)
+        draw_marquee_box(d, (cfx, cfy, cfx + cfw, cfy + cfh), color=PALETTE["white"],
+                         width=max(2, int(3 * self.s)), handle=int(7 * self.s), corner_tag=accent)
+
+        # Floating stat/label pill top-right
+        badge = sc.get("badge") or sc.get("title")
+        if badge:
+            f_b = get_font("mono", int(28 * self.s))
+            bw = int(d.textlength(badge.upper(), font=f_b) + 34 * self.s)
+            bx, by = cfx + cfw - bw - int(18 * self.s), cfy + int(18 * self.s)
+            d.rectangle([bx, by, bx + bw, by + int(48 * self.s)], fill=accent)
+            lum = 0.299 * accent[0] + 0.587 * accent[1] + 0.114 * accent[2]
+            tc = PALETTE["ink"] if lum > 140 else PALETTE["white"]
+            d.text((bx + int(17 * self.s), by + int(9 * self.s)), badge.upper(), font=f_b, fill=tc)
+        if sc.get("subtitle"):
+            f_s = get_font("body", int(30 * self.s))
+            draw_text_centered(d, self.w // 2, cfy + cfh + int(34 * self.s),
+                               sc["subtitle"], f_s, PALETTE["white"])
+        return self._finish(bg, add_vig=True)
+
+    # --- Scene 5: stat_slam (V1 0:58, V2 0:07.3) ---
+    def scene_stat_slam(self, sc, t, p, dur, accent):
+        img = Image.new("RGB", (self.w, self.h), accent)
+        # Subtle darker diagonal sheen strip for depth (like V1 0:58)
+        ov = Image.new("RGBA", (self.w, self.h), (0, 0, 0, 0))
+        od = ImageDraw.Draw(ov)
+        sheen_x = int(-self.w * 0.3 + self.w * 1.4 * p)
+        od.polygon([(sheen_x, 0), (sheen_x + int(280 * self.s), 0),
+                    (sheen_x + int(80 * self.s), self.h), (sheen_x - int(200 * self.s), self.h)],
+                   fill=(255, 255, 255, 34))
+        img = Image.alpha_composite(img.convert("RGBA"), ov).convert("RGB")
+        d = ImageDraw.Draw(img)
+
+        lum = 0.299 * accent[0] + 0.587 * accent[1] + 0.114 * accent[2]
+        fg = PALETTE["ink"] if lum > 175 else PALETTE["white"]
+        val = str(sc.get("value") or sc.get("title") or "10x")
+        unit = sc.get("unit") or sc.get("subtitle") or ""
+        kicker = sc.get("kicker") or ""
+
+        slide = ease_out_expo(min(1.0, t / 0.42))
+        f_num = get_font("impact", int(390 * self.s if len(val) <= 4 else 250 * self.s))
+        f_unit = get_font("display", int(68 * self.s))
+        f_kick = get_font("mono", int(30 * self.s))
+
+        # Slight elastic vertical squash/stretch on entry
+        nx = int(self.w * (0.38 if not self.is_vertical else 0.5) + (1 - slide) * 260 * self.s)
+        draw_text_centered(d, nx, int(self.h * 0.47), val, f_num, fg)
+        if kicker:
+            d.text((int(self.w * 0.08), int(self.h * 0.12)), kicker.upper(), font=f_kick, fill=fg)
+        if unit:
+            ux = int(self.w * (0.76 if not self.is_vertical else 0.5))
+            uy = int(self.h * (0.50 if not self.is_vertical else 0.70))
+            for idx, ln in enumerate(wrap_text(d, unit, f_unit, int(self.w * 0.34))[:3]):
+                draw_text_centered(d, ux, uy + idx * int(74 * self.s), ln, f_unit, fg)
+        return self._finish(img, add_vig=False, grain=True)
+
+    # --- Scene 6: diagram_flow (V1 0:22 + Veritasium drafting-grid progressive build) ---
+    def scene_diagram_flow(self, sc, t, p, dur, accent):
+        theme = sc.get("theme", "paper")
+        is_dark = theme in ("dark", "blueprint")
+        img = (self.dark_grid if is_dark else self.paper_grid).copy()
+        d = ImageDraw.Draw(img)
+        fg = PALETTE["white"] if is_dark else PALETTE["ink"]
+        sub_fg = PALETTE["muted"] if is_dark else (86, 92, 102)
+        card_bg = (20, 26, 36) if is_dark else (255, 255, 255)
+
+        title = sc.get("title") or "HOW IT WORKS"
+        f_t = get_font("mono", int(28 * self.s))
+        d.text((int(76 * self.s), int(56 * self.s)), f"// {title.upper()}", font=f_t, fill=accent if is_dark else fg)
+
+        nodes = sc.get("nodes") or [
+            {"label": "Input"}, {"label": "Process"}, {"label": "Output"}
+        ]
+        n = min(5, max(2, len(nodes)))
+        nodes = nodes[:n]
+        margin_x = int(self.w * 0.07)
+        span_w = self.w - margin_x * 2
+        slot_w = span_w // n
+        box_w = min(int(430 * self.s), int(slot_w * 0.82))
+        box_h = int(340 * self.s)
+        cy = int(self.h * 0.48)
+
+        f_lbl = get_font("body", int(36 * self.s))
+        f_sub = get_font("regular", int(24 * self.s))
+
+        # Stagger progressive reveals across first 70% of scene (Gear B comprehension!)
+        step_dur = max(0.35, (dur * 0.68) / n)
+        centers = []
+        for i, nd in enumerate(nodes):
+            cx = margin_x + slot_w * i + slot_w // 2
+            centers.append((cx, cy))
+            appear = ease_out_back(min(1.0, max(0.0, (t - i * step_dur) / 0.40)), 1.3)
+            if appear <= 0.02:
+                continue
+
+            # Draw elbow arrow from previous node
+            if i > 0:
+                ap = ease_out_cubic(min(1.0, max(0.0, (t - i * step_dur + 0.18) / 0.30)))
+                px = centers[i - 1][0] + box_w // 2 + int(8 * self.s)
+                ex = cx - box_w // 2 - int(8 * self.s)
+                cur_ex = int(px + (ex - px) * ap)
+                line_col = accent if i == n - 1 else fg
+                d.line([(px, cy), (cur_ex, cy)], fill=line_col, width=max(3, int(4 * self.s)))
+                if ap > 0.85:
+                    ah = int(12 * self.s)
+                    d.polygon([(cur_ex, cy), (cur_ex - ah, cy - ah // 2 - 2), (cur_ex - ah, cy + ah // 2 + 2)],
+                              fill=line_col)
+
+            bw = int(box_w * (0.7 + 0.3 * min(1.0, appear)))
+            bh = int(box_h * (0.7 + 0.3 * min(1.0, appear)))
+            x1, y1, x2, y2 = cx - bw // 2, cy - bh // 2, cx + bw // 2, cy + bh // 2
+            border = accent if i == n - 1 else fg
+            d.rounded_rectangle([x1, y1, x2, y2], radius=int(12 * self.s), fill=card_bg,
+                                outline=border, width=max(2, int(3 * self.s)))
+
+            img_name = nd.get("image")
+            if img_name:
+                pad = int(14 * self.s)
+                thumb = self.assets.fit(img_name, bw - pad * 2, bh - int(68 * self.s), "cover", accent).convert("RGB")
+                img.paste(thumb, (x1 + pad, y1 + pad))
+                d = ImageDraw.Draw(img)
+                draw_text_centered(d, cx, y2 - int(34 * self.s), nd.get("label", f"Step {i+1}"), f_lbl, fg)
+            else:
+                # Minimal geometric index badge
+                f_idx = get_font("mono", int(52 * self.s))
+                draw_text_centered(d, cx, cy - int(40 * self.s), f"0{i+1}", f_idx, accent)
+                draw_text_centered(d, cx, cy + int(32 * self.s), nd.get("label", f"Step {i+1}"), f_lbl, fg)
+                if nd.get("sub"):
+                    draw_text_centered(d, cx, cy + int(76 * self.s), nd["sub"][:24], f_sub, sub_fg)
+
+        if sc.get("subtitle"):
+            draw_text_centered(d, self.w // 2, int(self.h * 0.76), sc["subtitle"],
+                               get_font("body", int(34 * self.s)), sub_fg)
+        return self._finish(img, add_vig=is_dark, grain=True)
+
+    # --- Scene 7: diagram_rays (Veritasium A_5xGnBny0k physics/geometry schematic!) ---
+    def scene_diagram_rays(self, sc, t, p, dur, accent):
+        img = self.dark_grid.copy()
+        d = ImageDraw.Draw(img)
+        f_hdr = get_font("mono", int(32 * self.s))
+        f_lbl = get_font("display", int(46 * self.s))
+        f_sm = get_font("mono", int(28 * self.s))
+
+        title = sc.get("title") or "WHY GEOMETRY BEATS COATING"
+        left_lbl = sc.get("left_label") or "CONVENTIONAL"
+        right_lbl = sc.get("right_label") or "DEFLECTED"
+        left_metric = sc.get("left_metric") or "ECHO: HIGH"
+        right_metric = sc.get("right_metric") or "ECHO: ~0%"
+
+        d.text((int(76 * self.s), int(54 * self.s)), f"// {title.upper()}", font=f_hdr, fill=accent)
+
+        # Two clean blueprint panels side-by-side
+        mid_x = self.w // 2
+        d.line([(mid_x, int(120 * self.s)), (mid_x, int(self.h * 0.78))], fill=(48, 64, 84), width=2)
+
+        def draw_panel(cx: int, cy: int, lbl: str, metric: str, smart: bool):
+            col = accent if smart else PALETTE["red"]
+            draw_text_centered(d, cx, int(self.h * 0.17), lbl.upper(), f_lbl, PALETTE["white"])
+            # Emitter/detector node on left
+            ex, ey = cx - int(290 * self.s), cy
+            d.ellipse([ex - int(16 * self.s), ey - int(16 * self.s), ex + int(16 * self.s), ey + int(16 * self.s)],
+                      outline=PALETTE["cyan"], width=3)
+            d.text((ex - int(44 * self.s), ey + int(28 * self.s)), "SIGNAL", font=f_sm, fill=PALETTE["cyan"])
+
+            # Target shape on right
+            tx, ty = cx + int(130 * self.s), cy
+            if not smart:
+                # Curved cylinder/dish -> bounces rays BACK to source
+                r = int(95 * self.s)
+                d.ellipse([tx - r, ty - r, tx + r, ty + r], fill=(22, 30, 44), outline=(220, 226, 236), width=3)
+            else:
+                # Angled faceted stealth wedge -> deflects rays AWAY from detector
+                pts = [(tx - int(85 * self.s), ty), (tx + int(95 * self.s), ty - int(120 * self.s)),
+                       (tx + int(120 * self.s), ty + int(20 * self.s)), (tx + int(45 * self.s), ty + int(115 * self.s))]
+                d.polygon(pts, fill=(22, 30, 44), outline=accent)
+                d.line(pts + [pts[0]], fill=accent, width=3)
+
+            # Animated incident + reflected rays
+            ray_p = clamp((t - (0.2 if not smart else dur * 0.35)) / 1.4)
+            for k in (-1, 0, 1):
+                ry = ey + k * int(26 * self.s)
+                hit_x = tx - (int(90 * self.s) if not smart else int(30 * self.s - k * 34 * self.s))
+                hit_y = ry
+                inc_p = clamp(ray_p * 2.0)
+                cur_x = int(ex + int(20 * self.s) + (hit_x - (ex + int(20 * self.s))) * inc_p)
+                if inc_p > 0.02:
+                    d.line([(ex + int(20 * self.s), ry), (cur_x, ry)], fill=PALETTE["cyan"], width=3)
+                if ray_p > 0.5:
+                    ref_p = clamp((ray_p - 0.5) * 2.0)
+                    if not smart:
+                        # Return right back to detector!
+                        end_x = int(hit_x + (ex + int(20 * self.s) - hit_x) * ref_p)
+                        end_y = int(hit_y + (ey - hit_y) * ref_p * 0.7)
+                    else:
+                        # Deflect sharply upward/away away from detector!
+                        ang = -1.15 + k * 0.12 if k <= 0 else 1.15 + k * 0.10
+                        L = int(280 * self.s * ref_p)
+                        end_x = int(hit_x + math.cos(ang) * L)
+                        end_y = int(hit_y + math.sin(ang) * L)
+                    d.line([(hit_x, hit_y), (end_x, end_y)], fill=col, width=3)
+
+            # Detector flash ring when echoed back
+            if not smart and ray_p >= 0.92:
+                pulse_r = int((26 + (t * 30 % 22)) * self.s)
+                d.ellipse([ex - pulse_r, ey - pulse_r, ex + pulse_r, ey + pulse_r], outline=PALETTE["red"], width=2)
+
+            # Readout badge
+            by = int(self.h * 0.70)
+            bw = int(380 * self.s)
+            d.rounded_rectangle([cx - bw // 2, by, cx + bw // 2, by + int(62 * self.s)],
+                                radius=int(10 * self.s), fill=(18, 24, 34), outline=col, width=3)
+            draw_text_centered(d, cx, by + int(31 * self.s), metric.upper(), f_sm, col)
+
+        draw_panel(self.w // 4, int(self.h * 0.45), left_lbl, left_metric, False)
+        draw_panel(3 * self.w // 4, int(self.h * 0.45), right_lbl, right_metric, True)
+        return self._finish(img, add_vig=True)
+
+    # --- Scene 8: compare_cards (V2 0:46–0:50 escalation stack!) ---
+    def scene_compare_cards(self, sc, t, p, dur, accent):
+        img = Image.new("RGB", (self.w, self.h), PALETTE["dark"])
+        d = ImageDraw.Draw(img)
+        cards = (sc.get("cards") or [
+            {"value": "2 FPS", "label": "Before"},
+            {"value": "40 FPS", "label": "After"},
+            {"value": "30 FPS", "label": "Baseline"},
+        ])[:3]
+        k = len(cards)
+        # How many cards have entered so far
+        step = dur * 0.72 / k
+        visible = [i for i in range(k) if t >= i * step * 0.85]
+        if not visible:
+            visible = [0]
+        gap = int(28 * self.s)
+        pad_x = int(self.w * 0.07)
+        area_w = self.w - pad_x * 2
+        card_w = (area_w - gap * (k - 1)) // k
+        card_h = int(self.h * 0.58)
+        top_y = int(self.h * 0.16)
+
+        f_val = get_font("impact", int(124 * self.s if k == 3 else 150 * self.s))
+        f_lbl = get_font("mono", int(26 * self.s))
+
+        active_slot = visible[-1]
+        for i in visible:
+            c = cards[i]
+            enter_t = i * step * 0.85
+            ep = ease_out_expo(min(1.0, (t - enter_t) / 0.42))
+            x = pad_x + i * (card_w + gap) + int((1 - ep) * 140 * self.s)
+            img_name = c.get("clip") or c.get("image")
+            if self.assets.is_video(img_name):
+                raw_vid = self.assets.fit_at(img_name, card_w, card_h, max(0.0, t - enter_t), "cover", accent).convert("RGB")
+                if i != active_slot:
+                    photo = Image.eval(ImageOps.grayscale(raw_vid).convert("RGB"), lambda v: int(v * 0.36))
+                else:
+                    photo = Image.eval(raw_vid, lambda v: int(v * 0.56))
+            elif i != active_slot:
+                photo = self._cached(
+                    ("cmp_dim", img_name, card_w, card_h),
+                    lambda n=img_name: Image.eval(
+                        ImageOps.grayscale(self.assets.fit(n, card_w, card_h, "cover", accent)).convert("RGB"),
+                        lambda v: int(v * 0.36),
+                    ),
+                )
+            else:
+                photo = self._cached(
+                    ("cmp_act", img_name, card_w, card_h),
+                    lambda n=img_name: Image.eval(
+                        self.assets.fit(n, card_w, card_h, "cover", accent).convert("RGB"),
+                        lambda v: int(v * 0.56),
+                    ),
+                )
+            img.paste(photo, (x, top_y))
+            d = ImageDraw.Draw(img)
+            border = accent if i == active_slot else (60, 66, 76)
+            d.rectangle([x, top_y, x + card_w, top_y + card_h], outline=border, width=max(2, int(4 * self.s)))
+            # Giant stat centered over card
+            draw_text_centered(d, x + card_w // 2, top_y + int(card_h * 0.48),
+                               str(c.get("value", "")), f_val,
+                               PALETTE["white"] if i == active_slot else (175, 180, 188))
+            draw_text_centered(d, x + card_w // 2, top_y + int(card_h * 0.66),
+                               str(c.get("label", "")).upper(), f_lbl,
+                               accent if i == active_slot else (140, 146, 156))
+        return self._finish(img, add_vig=True)
+
+    # --- Scene 9: tile_slam (V2 0:10.5 collage wall + elastic vertical-stretch word!) ---
+    def scene_tile_slam(self, sc, t, p, dur, accent):
+        img = Image.new("RGBA", (self.w, self.h), (*PALETTE["dark"], 255))
+        pool = sc.get("images") or self.assets.list_available()[:8] or [sc.get("image")]
+        cols, rows = 4, 3
+        spread = ease_out_expo(min(1.0, t / 0.7))
+        tw, th = int(self.w * 0.21), int(self.h * 0.24)
+        def _tile_dim(n):
+            tile = self.assets.fit(n, tw, th, "cover", accent)
+            rgb = Image.eval(tile.convert("RGB"), lambda v: int(v * 0.62))
+            return Image.merge("RGBA", (*rgb.split(), tile.split()[-1]))
+
+        for r in range(rows):
+            for c in range(cols):
+                name = pool[(r * cols + c) % max(1, len(pool))]
+                dim = self._cached(("tile_dim", name, tw, th), lambda n=name: _tile_dim(n))
+                bx = self.w * (0.14 + c * 0.24)
+                by = self.h * (0.18 + r * 0.30)
+                # Expand outward from center as word slams in
+                ox = (bx - self.w / 2) * (0.72 + 0.36 * spread) + self.w / 2 - tw / 2
+                oy = (by - self.h / 2) * (0.72 + 0.36 * spread) + self.h / 2 - th / 2
+                img.alpha_composite(dim, (int(ox), int(oy)))
+
+        # Giant vertically stretched display word snapping down to 1.0x!
+        word = (sc.get("title") or "INSTANTLY").upper()
+        f_w = get_font("display", int(190 * self.s))
+        layer = Image.new("RGBA", (self.w, int(self.h * 0.55)), (0, 0, 0, 0))
+        ld = ImageDraw.Draw(layer)
+        draw_text_centered(ld, self.w // 2, layer.height // 2, word, f_w, PALETTE["white"])
+        elastic = ease_out_back(min(1.0, t / 0.45), 1.6)
+        sy = max(1.0, 2.5 - 1.5 * elastic)
+        sx = min(1.0, 0.72 + 0.28 * elastic)
+        lw = max(10, int(layer.width * sx))
+        lh = max(10, int(layer.height * sy))
+        stretched = layer.resize((lw, lh), Image.Resampling.BILINEAR)
+        img.alpha_composite(stretched, ((self.w - lw) // 2, (self.h - lh) // 2))
+        return self._finish(img, add_vig=True)
+
+    # --- Scene 10: scramble_text (V1 0:32, V2 0:37.5 cipher decode!) ---
+    def scene_scramble_text(self, sc, t, p, dur, accent):
+        img = Image.new("RGB", (self.w, self.h), PALETTE["dark"])
+        d = ImageDraw.Draw(img)
+        target = sc.get("title") or sc.get("narration") or "THE REAL SECRET"
+        target = target[:46]
+        charset = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789#$%&*"
+        decode_p = clamp((t - 0.1) / max(0.6, dur * 0.6))
+        settled = int(len(target) * decode_p)
+        rng = random.Random(int(t * 20))
+        shown = []
+        for idx, ch in enumerate(target):
+            if ch == " ":
+                shown.append(" ")
+            elif idx < settled:
+                shown.append(ch)
+            else:
+                shown.append(rng.choice(charset))
+        out_str = "".join(shown)
+        f = get_font("mono", int(58 * self.s if len(target) <= 28 else 42 * self.s))
+        tw = d.textlength(out_str, font=f)
+        tx, ty = int((self.w - tw) / 2), int(self.h * 0.46)
+        d.text((tx, ty), out_str, font=f, fill=PALETTE["white"])
+        # Glowing amber cursor block
+        if int(t * 8) % 2 == 0 or decode_p < 1.0:
+            d.rectangle([tx + tw + int(10 * self.s), ty + int(4 * self.s),
+                         tx + tw + int(34 * self.s), ty + int(56 * self.s)], fill=accent)
+        return self._finish(img, add_vig=True)
+
+    # --- Scene 11: media_showcase (V1 0:06, V2 0:16.5, 0:40 + Ken Burns + live MP4 clips!) ---
+    def scene_media_showcase(self, sc, t, p, dur, accent):
+        media_name = sc.get("clip") or sc.get("image")
+        base = self.assets.fit_at(media_name, self.w, self.h, t, "cover", accent).convert("RGB")
+        z = 1.0 + 0.08 * ease_in_out_cubic(p)
+        zw, zh = int(self.w * z), int(self.h * z)
+        zoomed = base.resize((zw, zh), Image.Resampling.BILINEAR)
+        crop = zoomed.crop(((zw - self.w) // 2, (zh - self.h) // 2,
+                            (zw + self.w) // 2, (zh + self.h) // 2))
+        if sc.get("desaturate"):
+            crop = ImageOps.grayscale(crop).convert("RGB")
+        d = ImageDraw.Draw(crop)
+        if sc.get("title"):
+            f = get_font("display", int(68 * self.s))
+            draw_text_centered(d, self.w // 2, int(self.h * 0.16), sc["title"], f, PALETTE["white"])
+        # Optional spatial pill words (V1 0:08)
+        pills = sc.get("pills") or []
+        if pills:
+            f_p = get_font("body", int(30 * self.s))
+            spots = [(0.20, 0.28), (0.76, 0.30), (0.26, 0.64), (0.72, 0.60)]
+            for idx, word in enumerate(pills[:4]):
+                if t >= idx * (dur * 0.18):
+                    sx, sy = spots[idx]
+                    pw = d.textlength(word, font=f_p)
+                    px, py = int(self.w * sx - pw / 2), int(self.h * sy)
+                    d.rounded_rectangle([px - int(14 * self.s), py - int(8 * self.s),
+                                         px + pw + int(14 * self.s), py + int(42 * self.s)],
+                                        radius=int(6 * self.s), fill=PALETTE["white"])
+                    d.text((px, py), word, font=f_p, fill=PALETTE["ink"])
+        return self._finish(crop, add_vig=True)
+
+
+# ---------------------------------------------------------------------------
+# MP4-faithful Transition Compositors
+# ---------------------------------------------------------------------------
+def transition_frames_count(name: str, fps: int) -> int:
+    mapping = {
+        "cut": 0,
+        "flash_white": max(3, int(fps * 0.16)),
+        "split_invert": max(5, int(fps * 0.25)),
+        "glitch_invert": max(5, int(fps * 0.25)),
+        "stretch_cut": max(5, int(fps * 0.25)),
+        "whip_left": max(6, int(fps * 0.33)),
+        "whip_right": max(6, int(fps * 0.33)),
+        "ink_splatter": max(8, int(fps * 0.42)),
+    }
+    return mapping.get(name, max(5, int(fps * 0.25)))
+
+
+def apply_transition(name: str, a: np.ndarray, b: np.ndarray, u: float) -> np.ndarray:
+    """Blend frame `a` (outgoing) → `b` (incoming) at progress u ∈ [0, 1]."""
+    h, w, _ = a.shape
+    u = clamp(u)
+
+    if name == "split_invert":
+        # Exact V1 signature: horizontal 50/50 split with luminance-inverted band flash!
+        e = ease_in_out_cubic(u)
+        split_y = int(h * 0.50)
+        out = a.copy()
+        if u < 0.5:
+            inv_top = 255 - a[:split_y]
+            mix = clamp(u * 2.0)
+            out[:split_y] = np.clip(a[:split_y] * (1 - mix) + inv_top * mix, 0, 255).astype(np.uint8)
+            shift = int(w * (u * 0.15))
+            out[split_y:] = np.roll(b[split_y:], shift, axis=1)
+        else:
+            out[:] = b
+            rem = (1.0 - u) * 2.0
+            band_h = max(1, int(split_y * rem))
+            out[split_y - band_h:split_y] = 255 - b[split_y - band_h:split_y]
+        return out
+
+    if name == "glitch_invert":
+        # Exact V2 30.80s signature: invert flash + horizontal slice shift + RGB split
+        out = (a if u < 0.5 else b).copy()
+        if 0.15 < u < 0.85:
+            rng = np.random.default_rng(int(u * 1000))
+            if 0.32 < u < 0.68:
+                out = 255 - out
+            for _ in range(8):
+                sy = int(rng.integers(0, h - 12))
+                sh = int(rng.integers(8, max(16, h // 12)))
+                dx = int(rng.integers(-w // 12, w // 12))
+                out[sy:min(h, sy + sh)] = np.roll(out[sy:min(h, sy + sh)], dx, axis=1)
+            # Chromatic horizontal split
+            off = max(4, int(14 * (1 - abs(u - 0.5) * 2)))
+            out[:, :, 0] = np.roll(out[:, :, 0], off, axis=1)
+            out[:, :, 2] = np.roll(out[:, :, 2], -off, axis=1)
+        return out
+
+    if name == "ink_splatter":
+        # Organic multi-lobe expanding blot alpha mask (V2 0:51!)
+        e = ease_in_out_cubic(u)
+        yy, xx = np.mgrid[0:h:4, 0:w:4].astype(np.float32)
+        cx, cy = w * 0.5, h * 0.5
+        dx, dy = xx - cx, yy - cy
+        ang = np.arctan2(dy, dx)
+        dist = np.sqrt(dx * dx + dy * dy)
+        max_r = math.hypot(w, h) * 0.62
+        lobe = 1.0 + 0.18 * np.sin(ang * 7.0 + 1.2) + 0.11 * np.cos(ang * 13.0 - 0.7)
+        thresh = max_r * e * lobe
+        m_small = np.clip((thresh - dist) / 22.0 + 0.5, 0.0, 1.0)
+        m = cv2.resize(m_small, (w, h), interpolation=cv2.INTER_LINEAR)[:, :, None]
+        return np.clip(a * (1 - m) + b * m, 0, 255).astype(np.uint8)
+
+    if name == "whip_left" or name == "whip_right":
+        e = ease_in_out_cubic(u)
+        dx = int(w * e)
+        out = np.empty_like(a)
+        if name == "whip_left":
+            if dx < w:
+                out[:, :w - dx] = a[:, dx:]
+            if dx > 0:
+                out[:, w - dx:] = b[:, :dx]
+        else:
+            if dx < w:
+                out[:, dx:] = a[:, :w - dx]
+            if dx > 0:
+                out[:, :dx] = b[:, w - dx:]
+        k = int(1 + 23 * math.sin(math.pi * u))
+        if k > 2:
+            out = cv2.blur(out, (k, 1))
+        return out
+
+    if name == "stretch_cut":
+        e = ease_in_out_cubic(u)
+        cut_y = int(h * e)
+        out = a.copy()
+        if cut_y > 0:
+            out[:cut_y] = b[:cut_y]
+        return out
+
+    if name == "flash_white":
+        flash = np.full_like(a, 242)
+        if u < 0.5:
+            m = ease_out_cubic(u * 2.0)
+            return np.clip(a * (1 - m) + flash * m, 0, 255).astype(np.uint8)
+        m = ease_out_cubic((u - 0.5) * 2.0)
+        return np.clip(flash * (1 - m) + b * m, 0, 255).astype(np.uint8)
+
+    return b if u >= 0.5 else a
+
+
+# ---------------------------------------------------------------------------
+# Main render pipeline
+# ---------------------------------------------------------------------------
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Render storyboard.json (or project folder) to 24fps MP4.")
+    ap.add_argument("storyboard", help="Path to storyboard.json or a folder containing it")
+    ap.add_argument("output", nargs="?", help="Output .mp4 path (defaults to <folder>/output.mp4)")
+    ap.add_argument("--preview", action="store_true", help="Fast half-res preview")
+    ap.add_argument("--no-tts", action="store_true", help="Skip edge-tts narration")
+    ap.add_argument("--no-sfx", action="store_true", help="Skip procedural SFX/ambient bed")
+    args = ap.parse_args()
+
+    if not shutil.which("ffmpeg"):
+        print("ERROR: ffmpeg not found in PATH", file=sys.stderr)
+        return 1
+
+    sb_path = Path(args.storyboard).resolve()
+    if sb_path.is_dir():
+        sb_path = sb_path / "storyboard.json"
+    out_path = Path(args.output).resolve() if args.output else (sb_path.parent / "output.mp4")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    sb = json.loads(sb_path.read_text(encoding="utf-8-sig"))
+
+    aspect = sb.get("aspect", "16:9")
+    if aspect == "9:16":
+        w, h = (540, 960) if args.preview else (1080, 1920)
+    else:
+        w, h = (960, 540) if args.preview else (1920, 1080)
+    fps = int(sb.get("fps", 24))
+    voice = sb.get("voice", "en-US-AndrewMultilingualNeural")
+    rate = sb.get("voice_rate", "+8%")
+    show_captions = bool(sb.get("captions", True))
+    accent = sb.get("accent", "green")
+    enable_bed = bool(sb.get("music", True)) and not args.no_sfx
+
+    base_dir = sb_path.parent
+    assets_dir = Path(sb.get("assets_dir", base_dir / "assets"))
+    if not assets_dir.is_absolute():
+        assets_dir = (base_dir / assets_dir).resolve()
+    work_dir = out_path.parent / ".render_cache"
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    scenes = sb.get("scenes", [])
+    if not scenes:
+        print("ERROR: storyboard has no scenes", file=sys.stderr)
+        return 1
+
+    print(f"Synthesizing narration for {len(scenes)} scenes (tts={'on' if not args.no_tts else 'off'})...", flush=True)
+    tts_recs = synthesize_scene_audio(scenes, work_dir, voice, rate, use_tts=not args.no_tts)
+
+    # Calculate scene start timestamps
+    scene_starts = []
+    cur_t = 0.0
+    for rec in tts_recs:
+        scene_starts.append(cur_t)
+        cur_t += rec["duration"]
+    total_dur = cur_t
+
+    wav_path = work_dir / "mix.wav"
+    print(f"Building audio track ({total_dur:.1f}s)...", flush=True)
+    build_audio_track(wav_path, total_dur, scene_starts, scenes, tts_recs,
+                      enable_sfx=not args.no_sfx, enable_bed=enable_bed)
+
+    # Pipe raw RGB24 frames straight to ffmpeg for speed and zero disk clutter
+    cmd = [
+        "ffmpeg", "-y", "-v", "error",
+        "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", str(fps), "-i", "-",
+        "-i", str(wav_path),
+        "-c:v", "libx264", "-preset", "veryfast" if args.preview else "fast",
+        "-crf", "23" if args.preview else "20", "-pix_fmt", "yuv420p",
+        "-af", "loudnorm=I=-16:TP=-1.5:LRA=11",
+        "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart",
+        str(out_path),
+    ]
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+    renderer = Renderer(w, h, fps, AssetCache(assets_dir), global_accent=accent)
+
+    print(f"Rendering {len(scenes)} scenes at {w}x{h} @ {fps}fps -> {out_path.name}", flush=True)
+    prev_tail: np.ndarray | None = None
+    frames_written = 0
+
+    for i, (sc, rec) in enumerate(zip(scenes, tts_recs)):
+        dur = rec["duration"]
+        n_frames = max(1, int(round(dur * fps)))
+        tr_name = sc.get("transition", "split_invert") if i > 0 else "cut"
+        tr_n = min(n_frames // 2, transition_frames_count(tr_name, fps))
+        print(f"  [{i+1}/{len(scenes)}] {sc.get('type')} ({dur:.1f}s, {tr_name})", flush=True)
+
+        for fi in range(n_frames):
+            t_local = fi / fps
+            frame = renderer.render_scene(sc, t_local, dur, rec["words"], show_captions=show_captions)
+            if fi < tr_n and prev_tail is not None:
+                frame = apply_transition(tr_name, prev_tail, frame, (fi + 1) / (tr_n + 1))
+            proc.stdin.write(frame.tobytes())
+            frames_written += 1
+            if fi == n_frames - 1:
+                prev_tail = frame
+
+    proc.stdin.close()
+    renderer.assets.close()
+    rc = proc.wait()
+    if rc != 0:
+        print(f"ERROR: ffmpeg exited with {rc}", file=sys.stderr)
+        return rc
+
+    size_mb = out_path.stat().st_size / (1024 * 1024)
+    print(f"DONE: {out_path} ({frames_written} frames, {total_dur:.1f}s, {size_mb:.2f} MB)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

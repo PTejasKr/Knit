@@ -9,13 +9,22 @@ Generates 24fps H.264 MP4 demo/explainer videos using **minimal tokens**: Claude
 
 No React/Remotion/AE boilerplate needed.
 
+`<SKILL_DIR>` is the directory containing this `SKILL.md` (use `python3` if `python` isn't mapped on macOS/Linux).
+
 ## Workflow (3 commands)
 
-1. **Gather or extract images** (copies usable PNG/JPG/WebP/video keyframes into `<video_dir>/assets/` + compact `manifest.json`):
-   ```bash
-   python "<SKILL_DIR>/scripts/extract_assets.py" "<project_or_images_dir>" "<video_dir>" --extract-frames
-   ```
-   Or tell the user to drop photos/screenshots directly into `<video_dir>/assets/`. Missing image slots render cleanly as labeled wireframe placeholders so timing can be previewed immediately.
+1. **Gather assets, capture live UI, or grab 3D renders** into `<video_dir>/assets/`:
+   - **From a project folder / recordings:**
+     ```bash
+     python "<SKILL_DIR>/scripts/extract_assets.py" "<project_or_images_dir>" "<video_dir>" --extract-frames
+     ```
+   - **From a live app / browser MCP:** If a Browser MCP (Playwright / Chrome DevTools / Puppeteer) is active in Claude Code or Hermes, click through 2–4 states (or orbit the 3D viewer) and save PNGs straight into `<video_dir>/assets/`.
+   - **Record live walkthrough MP4 or 3D turntable** (uses existing Chrome/Edge; see `references/capture_guide.md` for `plan.json` & local Blender `.glb`/`.blend` renders):
+     ```bash
+     python "<SKILL_DIR>/scripts/capture_ui.py" "http://localhost:3000" "<video_dir>" --record
+     python "<SKILL_DIR>/scripts/capture_ui.py" "http://localhost:3000/3d" "<video_dir>" --orbit --record
+     ```
+   Or drop PNG/JPG/WebP **or `.mp4`/`.webm`/`.mov` clips** directly into `<video_dir>/assets/`. Missing slots render cleanly as labeled wireframe placeholders.
 
 2. **Write `<video_dir>/storyboard.json`** — follow the 6-beat Veritasium demo arc (`references/storyboard_guide.md`):
    - **Gear A (fast, 1.5–3s):** `title_echo`, `halftone_dossier`, `article_highlight`, `marquee_focus`, `stat_slam`, `tile_slam`, `scramble_text`, `media_showcase`
@@ -63,7 +72,7 @@ No React/Remotion/AE boilerplate needed.
 
 - **Accents:** `green` (`#76B900`), `red` (`#CC222A`), `amber` (`#F5A623`), `yellow` (`#FFE030`), `cyan` (`#29B6F6`), or `#RRGGBB`.
 - **Transitions:** `split_invert` (signature 50/50 luma-invert wipe), `glitch_invert` (negative + slice shift + RGB split), `ink_splatter` (expanding organic blot), `stretch_cut`, `whip_left`, `whip_right`, `flash_white`, `cut`.
-- **Scene keys:**
+- **Scene keys** (`image` or `clip` accepts PNG/JPG/WebP **or live `.mp4`/`.webm`/`.mov` recordings** in `media_showcase`, `marquee_focus`, `article_highlight`, `compare_cards`):
   - `title_echo`: `image`, `title`, `subtitle`, `stroke`
   - `halftone_dossier`: `image`, `title` (gothic header), `subtitle`
   - `article_highlight`: `image`, `source`, `title`, `highlight` (words), `subtitle`, `focus_x`, `focus_y`
@@ -78,7 +87,7 @@ No React/Remotion/AE boilerplate needed.
 
 ## Dependencies
 
-Requires `ffmpeg`/`ffprobe` on PATH and Python packages: `opencv-python`, `pillow`, `numpy`, `edge-tts`. (With `--no-tts`, `edge-tts` is skipped.)
+Requires `ffmpeg`/`ffprobe` on PATH and Python packages: `opencv-python`, `pillow`, `numpy`, `edge-tts`. Optional: `playwright` for `capture_ui.py` (reuses installed Chrome/Edge — no browser download needed). With `--no-tts`, `edge-tts` is skipped.
 
 ## Quality Rules
 

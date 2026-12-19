@@ -1,0 +1,48 @@
+{
+  "aspect": "16:9",
+  "fps": 24,
+  "accent": "green",
+  "voice": "en-US-AndrewMultilingualNeural",
+  "voice_rate": "+8%",
+  "captions": true,
+  "music": true,
+  "scenes": [
+    {
+      "type": "scramble_text",
+      "title": "MEET KNIT",
+      "narration": "Most AI video workflows burn ten thousand tokens just writing code to render a single demo."
+    },
+    {
+      "type": "diagram_flow",
+      "transition": "split_invert",
+      "theme": "paper",
+      "title": "3-STEP WORKFLOW",
+      "subtitle": "Drop screenshots or clips into assets/ — render locally at 24 fps.",
+      "nodes": [
+        {"label": "Capture", "sub": "MCP / folder / 3D"},
+        {"label": "Storyboard", "sub": "~60 lines of JSON"},
+        {"label": "Render", "sub": "MP4 + VO + SFX"}
+      ],
+      "narration": "Knit skips the boilerplate. Capture your app screenshots or three D turntable, write a short JSON storyboard, and render a narrated MP4 right on your machine."
+    },
+    {
+      "type": "diagram_rays",
+      "transition": "glitch_invert",
+      "title": "WHY LOW TOKENS WIN",
+      "left_label": "CODE GEN",
+      "left_metric": "10,000+ TOKENS",
+      "right_label": "KNIT JSON",
+      "right_metric": "~700 TOKENS",
+      "narration": "Instead of dumping massive React timelines into the prompt, Knit keeps rendering deterministic so your agent spends tokens on story and clarity."
+    },
+    {
+      "type": "stat_slam",
+      "transition": "ink_splatter",
+      "accent": "green",
+      "kicker": "PROMPT OVERHEAD",
+      "value": "90%",
+      "unit": "Less token cost",
+      "narration": "Ninety percent less token overhead, and ready in one command."
+    }
+  ]
+}
