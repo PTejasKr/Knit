@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Knit — deterministic kinetic documentary & demo video renderer (24fps MP4).
+"""Knit — deterministic kinetic documentary & demo video renderer (30fps MP4).
 
 Blends dark editorial kinetic motion graphics (halftone cutouts, stacked echoes,
-bounding-box lock-ons, split-band invert wipes, glitch hits, highlighter zooms,
-giant numeral slams, card escalations, scramble text) with Veritasium-style
-progressive visual storytelling (drafting-grid flowcharts, signal/ray diagrams,
-curiosity-driven narration synced with word-level captions and subtle SFX).
+torn-paper clippings, bounding-box lock-ons, split-band invert wipes, glitch hits,
+highlighter zooms, giant numeral slams, card escalations, scramble text) with
+Veritasium-style progressive visual storytelling (drafting-grid flowcharts,
+signal/ray diagrams, curiosity-driven narration synced with word-level captions,
+bundled SIL-OFL poster font pairings, and subtle SFX).
 
 Usage:
   python render_video.py <storyboard.json> <output.mp4> [--preview] [--no-tts] [--no-sfx]
@@ -31,12 +32,13 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 # ---------------------------------------------------------------------------
-# Color system & typography
+# Color system & bundled SIL-OFL poster font pairings
 # ---------------------------------------------------------------------------
 PALETTE = {
     "dark": (8, 9, 12),
-    "paper": (242, 241, 236),
-    "blueprint": (11, 16, 24),
+    "paper": (236, 233, 226),      # warm tactile newsprint (matches V1 16.5s & V2 9.0s)
+    "paper_hi": (246, 243, 237),   # bright torn-fiber edge rim
+    "blueprint": (10, 15, 23),
     "ink": (18, 20, 24),
     "white": (246, 246, 244),
     "muted": (152, 158, 168),
@@ -46,6 +48,42 @@ PALETTE = {
     "yellow": (255, 224, 48),
     "cyan": (41, 182, 246),
 }
+
+FONTS_DIR = Path(__file__).resolve().parent.parent / "fonts"
+
+# Variable-font axis presets (SIL OFL Google Fonts bundled in <SKILL_DIR>/fonts/)
+# Each entry: (filename, optional_axes_list)
+FONT_PAIRINGS: dict[str, dict[str, list[tuple[str, list[float] | None]]]] = {
+    "swiss": {
+        "impact":  [("Anton-Regular.ttf", None)],
+        "display": [("SpaceGrotesk-Bold.ttf", [700]), ("Anton-Regular.ttf", None)],
+        "body":    [("Inter-Bold.ttf", [28, 700])],
+        "regular": [("Inter-Bold.ttf", [18, 450])],
+        "serif":   [("PlayfairDisplay-Bold.ttf", [800])],
+        "gothic":  [("UnifrakturMaguntia-Book.ttf", None)],
+        "mono":    [("JetBrainsMono-Bold.ttf", [700]), ("SpaceMono-Bold.ttf", None)],
+    },
+    "editorial": {
+        "impact":  [("BebasNeue-Regular.ttf", None), ("Anton-Regular.ttf", None)],
+        "display": [("PlayfairDisplay-Bold.ttf", [800])],
+        "body":    [("Inter-Bold.ttf", [28, 700])],
+        "regular": [("Inter-Bold.ttf", [18, 450])],
+        "serif":   [("PlayfairDisplay-Bold.ttf", [700])],
+        "gothic":  [("UnifrakturMaguntia-Book.ttf", None)],
+        "mono":    [("SpaceMono-Bold.ttf", None)],
+    },
+    "brutalist": {
+        "impact":  [("Anton-Regular.ttf", None)],
+        "display": [("Syne-ExtraBold.ttf", [800])],
+        "body":    [("Inter-Bold.ttf", [28, 700])],
+        "regular": [("Inter-Bold.ttf", [18, 450])],
+        "serif":   [("PlayfairDisplay-Bold.ttf", [800])],
+        "gothic":  [("UnifrakturMaguntia-Book.ttf", None)],
+        "mono":    [("SpaceMono-Bold.ttf", None)],
+    },
+}
+
+ACTIVE_FONT_PAIR = "swiss"
 
 FONT_CANDIDATES = {
     "impact": [
@@ -95,8 +133,23 @@ FONT_CANDIDATES = {
 
 
 @lru_cache(maxsize=256)
-def get_font(kind: str, size: int) -> ImageFont.FreeTypeFont:
+def get_font(kind: str, size: int, pair: str | None = None) -> ImageFont.FreeTypeFont:
     size = max(10, int(size))
+    p = (pair or ACTIVE_FONT_PAIR).lower()
+    entries = FONT_PAIRINGS.get(p, FONT_PAIRINGS["swiss"]).get(kind, [])
+    for fname, axes in entries:
+        fpath = FONTS_DIR / fname
+        if fpath.exists():
+            try:
+                fnt = ImageFont.truetype(str(fpath), size)
+                if axes:
+                    try:
+                        fnt.set_variation_by_axes(axes)
+                    except Exception:
+                        pass
+                return fnt
+            except Exception:
+                continue
     for path in FONT_CANDIDATES.get(kind, FONT_CANDIDATES["display"]):
         if os.path.exists(path):
             try:
@@ -312,9 +365,109 @@ def halftone_bw(img: Image.Image, dot: int = 6) -> Image.Image:
     return Image.fromarray(out, mode="L").convert("RGB")
 
 
+def make_paper_texture(w: int, h: int, base_rgb: tuple[int, int, int] = PALETTE["paper"],
+                       seed: int = 7) -> Image.Image:
+    """Procedural warm archival paper texture with subtle organic fibers & edge vignette."""
+    rng = np.random.default_rng(seed)
+    base = np.full((h, w, 3), base_rgb, dtype=np.float32)
+    # Soft low-frequency warm/cool clouding (paper aging)
+    low = rng.normal(0, 7.0, (max(4, h // 48), max(4, w // 48))).astype(np.float32)
+    low_up = cv2.resize(low, (w, h), interpolation=cv2.INTER_CUBIC)
+    # Fine tooth grain
+    fine = rng.normal(0, 3.6, (h // 2, w // 2)).astype(np.float32)
+    fine_up = cv2.resize(fine, (w, h), interpolation=cv2.INTER_LINEAR)
+    # Subtle warm horizontal paper fibers
+    fib = rng.normal(0, 2.2, (h // 2, max(4, w // 14))).astype(np.float32)
+    fib_up = cv2.resize(fib, (w, h), interpolation=cv2.INTER_LINEAR)
+    delta = (low_up + fine_up + fib_up)[:, :, None]
+    # Gentle studio corner vignette (matches V2 28.5s tactile frame)
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    r2 = ((xx - w * 0.5) / (w * 0.56)) ** 2 + ((yy - h * 0.5) / (h * 0.62)) ** 2
+    vig = 1.0 - np.clip((r2 - 0.18) * 0.16, 0.0, 0.18)
+    out = (base + delta) * vig[:, :, None]
+    return Image.fromarray(np.clip(out, 0, 255).astype(np.uint8), mode="RGB")
+
+
+def _jagged_edge(length: int, amp: float, seed: int) -> np.ndarray:
+    """Multi-frequency organic torn-paper displacement profile."""
+    rng = np.random.default_rng(seed)
+    x = np.linspace(0, 1, length, dtype=np.float32)
+    prof = (
+        0.55 * np.sin(2 * np.pi * x * rng.uniform(5.0, 8.0) + rng.uniform(0, 6.28))
+        + 0.30 * np.sin(2 * np.pi * x * rng.uniform(17.0, 27.0) + rng.uniform(0, 6.28))
+        + 0.20 * rng.uniform(-1.0, 1.0, length).astype(np.float32)
+    )
+    prof = np.convolve(prof, np.ones(5, dtype=np.float32) / 5.0, mode="same")
+    return prof * amp
+
+
+def torn_paper_card(img: Image.Image, tear_px: int = 10, seed: int = 11,
+                    rim_px: int = 6, shadow: bool = True) -> Image.Image:
+    """Wrap any RGB/RGBA image in a realistic torn-paper deckle edge with fiber rim & shadow."""
+    src = img.convert("RGBA")
+    w, h = src.size
+    pad = tear_px * 2 + rim_px + (16 if shadow else 4)
+    cw, ch = w + pad * 2, h + pad * 2
+
+    top_e = _jagged_edge(w, tear_px * 0.65, seed)
+    bot_e = _jagged_edge(w, tear_px * 0.65, seed + 1)
+    lft_e = _jagged_edge(h, tear_px * 0.55, seed + 2)
+    rgt_e = _jagged_edge(h, tear_px * 0.55, seed + 3)
+
+    # Outer polygon points (slightly expanded by rim_px for white torn paper fibers)
+    def build_poly(expand: float) -> list[tuple[float, float]]:
+        pts = []
+        step = max(4, w // 90)
+        for x in range(0, w, step):
+            pts.append((pad + x, pad - expand + top_e[x]))
+        pts.append((pad + w + expand, pad - expand + top_e[-1]))
+        step_y = max(4, h // 60)
+        for y in range(0, h, step_y):
+            pts.append((pad + w + expand + rgt_e[y], pad + y))
+        pts.append((pad + w + expand, pad + h + expand + bot_e[-1]))
+        for x in range(w - 1, -1, -step):
+            pts.append((pad + x, pad + h + expand + bot_e[x]))
+        pts.append((pad - expand, pad + h + expand + bot_e[0]))
+        for y in range(h - 1, -1, -step_y):
+            pts.append((pad - expand + lft_e[y], pad + y))
+        return pts
+
+    outer_m = Image.new("L", (cw, ch), 0)
+    ImageDraw.Draw(outer_m).polygon(build_poly(rim_px), fill=255)
+    inner_m = Image.new("L", (cw, ch), 0)
+    ImageDraw.Draw(inner_m).polygon(build_poly(-1.0), fill=255)
+
+    out = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+    if shadow:
+        sh = Image.new("RGBA", (cw, ch), (6, 8, 12, 130))
+        sh_m = outer_m.filter(ImageFilter.GaussianBlur(10))
+        out.paste(sh, (8, 12), sh_m)
+
+    # Subtle textured off-white fibrous rim
+    paper_rim = Image.new("RGBA", (cw, ch), (*PALETTE["paper_hi"], 255))
+    out.paste(paper_rim, (0, 0), outer_m)
+    src_layer = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+    src_layer.paste(src, (pad, pad))
+    out.paste(src_layer, (0, 0), inner_m)
+    return out
+
+
+def draw_editorial_frame(d: ImageDraw.ImageDraw, w: int, h: int, s: float,
+                         is_dark: bool = True, accent: tuple[int, int, int] | None = None):
+    """Subtle poster hairline border & corner registration marks."""
+    pad = int(28 * s)
+    col = (54, 62, 74) if is_dark else (182, 178, 168)
+    d.rectangle([pad, pad, w - pad, h - pad], outline=col, width=1)
+    tick = int(22 * s)
+    tcol = accent if accent else ((215, 220, 228) if is_dark else (60, 64, 72))
+    for cx, cy, sx, sy in [(pad, pad, 1, 1), (w - pad, pad, -1, 1), (pad, h - pad, 1, -1), (w - pad, h - pad, -1, -1)]:
+        d.line([(cx, cy), (cx + sx * tick, cy)], fill=tcol, width=max(2, int(2.5 * s)))
+        d.line([(cx, cy), (cx, cy + sy * tick)], fill=tcol, width=max(2, int(2.5 * s)))
+
+
 def draw_grid_bg(w: int, h: int, bg: tuple[int, int, int], line_col: tuple[int, int, int],
-                 step: int = 64) -> Image.Image:
-    img = Image.new("RGB", (w, h), bg)
+                 step: int = 64, paper_tex: bool = False) -> Image.Image:
+    img = make_paper_texture(w, h, bg) if paper_tex else Image.new("RGB", (w, h), bg)
     d = ImageDraw.Draw(img)
     for x in range(0, w, step):
         d.line([(x, 0), (x, h)], fill=line_col, width=1)
@@ -322,11 +475,11 @@ def draw_grid_bg(w: int, h: int, bg: tuple[int, int, int], line_col: tuple[int, 
         d.line([(0, y), (w, y)], fill=line_col, width=1)
     # Subtle major crosshair ticks
     maj = step * 4
-    tick_col = tuple(min(255, c + 18) if bg[0] < 128 else max(0, c - 26) for c in line_col)
+    tick_col = tuple(min(255, c + 18) if bg[0] < 128 else max(0, c - 28) for c in line_col)
     for x in range(0, w, maj):
         for y in range(0, h, maj):
-            d.line([(x - 6, y), (x + 6, y)], fill=tick_col, width=1)
-            d.line([(x, y - 6), (x, y + 6)], fill=tick_col, width=1)
+            d.line([(x - 7, y), (x + 7, y)], fill=tick_col, width=1)
+            d.line([(x, y - 7), (x, y + 7)], fill=tick_col, width=1)
     return img
 
 
@@ -491,16 +644,16 @@ def build_audio_track(out_wav: Path, total_dur: float, scene_starts: list[float]
                 add_wave(0.02, np.sin(2 * np.pi * (85 * np.exp(-lt * 6)) * lt) * np.exp(-lt * 8), 0.16)
                 continue
             tr = sc.get("transition", "split_invert")
-            if tr in ("split_invert", "whip_left", "whip_right", "stretch_cut", "ink_splatter"):
+            if tr in ("split_invert", "whip_left", "whip_right", "stretch_cut", "ink_splatter", "torn_wipe"):
                 dur = 0.24
                 lt = np.linspace(0, dur, int(dur * sr), endpoint=False)
                 noise = rng.normal(0, 1, len(lt)).astype(np.float32)
-                # Simple bandpass-like moving average smoothing
-                k = 18
+                # Simple bandpass-like moving average smoothing (sharper rip for torn_wipe)
+                k = 6 if tr == "torn_wipe" else 18
                 smooth = np.convolve(noise, np.ones(k) / k, mode="same")
                 whoosh = smooth * np.sin(np.pi * lt / dur) ** 1.4
                 sub = np.sin(2 * np.pi * (110 * np.exp(-lt * 9)) * lt) * np.exp(-lt * 12)
-                add_wave(max(0.0, t0 - 0.10), whoosh, 0.26)
+                add_wave(max(0.0, t0 - 0.10), whoosh, 0.22 if tr == "torn_wipe" else 0.26)
                 add_wave(t0, sub, 0.15)
             elif tr == "glitch_invert":
                 dur = 0.14
@@ -567,8 +720,9 @@ class Renderer:
         self.s = min(w / 1920.0, h / 1080.0)  # Scale factor relative to 1080p
         self.is_vertical = h > w
         self.vig = make_vignette(w, h, 0.45)
-        self.dark_grid = draw_grid_bg(w, h, PALETTE["blueprint"], (24, 34, 48), int(64 * self.s))
-        self.paper_grid = draw_grid_bg(w, h, PALETTE["paper"], (220, 218, 210), int(64 * self.s))
+        self.dark_grid = draw_grid_bg(w, h, PALETTE["blueprint"], (24, 34, 48), int(64 * self.s), paper_tex=False)
+        self.paper_grid = draw_grid_bg(w, h, PALETTE["paper"], (210, 206, 196), int(64 * self.s), paper_tex=True)
+        self.paper_bg = make_paper_texture(w, h, PALETTE["paper"], seed=19)
         self._img_cache: dict[tuple, Image.Image] = {}
         self.rng = np.random.default_rng(1234)
         # Precompute subtle full-res film grain (int16) & vignette once for fast per-frame finish
@@ -597,6 +751,16 @@ class Renderer:
 
         fn = getattr(self, f"scene_{stype}", self.scene_media_showcase)
         frame = fn(sc, t, p, dur, accent)
+
+        if stype not in ("stat_slam", "media_showcase"):
+            # Crisp editorial poster border & registration marks
+            f_img = Image.fromarray(frame)
+            is_dark = stype not in ("article_highlight",) and not (
+                stype == "diagram_flow" and sc.get("theme", "paper") == "paper"
+            )
+            draw_editorial_frame(ImageDraw.Draw(f_img), self.w, self.h, self.s, is_dark=is_dark,
+                                 accent=accent if stype in ("title_echo", "halftone_dossier", "diagram_rays") else None)
+            frame = np.asarray(f_img, dtype=np.uint8)
 
         if show_captions and words and stype not in ("scramble_text",):
             frame = self._overlay_captions(frame, words, t, accent)
@@ -727,20 +891,29 @@ class Renderer:
             d.text((int(self.w * 0.06), int(self.h * 0.37) + i * int(46 * self.s)), ln,
                    font=f_body, fill=(234, 236, 240))
 
-        # Halftone cutout on right/center
-        pw = int(self.w * (0.48 if not self.is_vertical else 0.78))
-        ph = int(self.h * (0.78 if not self.is_vertical else 0.48))
+        # Halftone cutout on right/center mounted on a torn-paper backing card!
+        pw = int(self.w * (0.46 if not self.is_vertical else 0.76))
+        ph = int(self.h * (0.74 if not self.is_vertical else 0.46))
         ht = self._cached(("ht", sc.get("image"), pw, ph),
                           lambda: halftone_bw(self.assets.fit(sc.get("image"), pw, ph, "cover", accent),
                                               dot=max(5, int(7 * self.s))))
-        z = 1.0 + 0.06 * p
-        zw, zh = int(pw * z), int(ph * z)
-        ht_z = ht.resize((zw, zh), Image.Resampling.BILINEAR)
-        px = int(self.w * (0.48 if not self.is_vertical else 0.11))
-        py = int(self.h * (0.14 if not self.is_vertical else 0.36))
-        img.paste(ht_z.crop((int((zw - pw) / 2), int((zh - ph) / 2), int((zw + pw) / 2), int((zh + ph) / 2))), (px, py))
+        ht_torn = self._cached(("ht_torn", sc.get("image"), pw, ph),
+                               lambda: torn_paper_card(ht, tear_px=max(6, int(11 * self.s)), seed=23, rim_px=max(4, int(7 * self.s))))
+        z = 1.0 + 0.04 * p
+        tw, th = ht_torn.size
+        zw, zh = int(tw * z), int(th * z)
+        ht_z = ht_torn.resize((zw, zh), Image.Resampling.BILINEAR)
+        px = int(self.w * (0.47 if not self.is_vertical else 0.10)) - (zw - pw) // 2
+        py = int(self.h * (0.14 if not self.is_vertical else 0.36)) - (zh - ph) // 2
+        rgba = img.convert("RGBA")
+        rgba.alpha_composite(ht_z, (px, py))
+        img = rgba.convert("RGB")
         d = ImageDraw.Draw(img)
-        draw_marquee_box(d, (px, py, px + pw, py + ph), color=(235, 235, 235), width=2, handle=int(6 * self.s))
+        draw_marquee_box(d, (int(self.w * (0.47 if not self.is_vertical else 0.10)) + 8,
+                             int(self.h * (0.14 if not self.is_vertical else 0.36)) + 8,
+                             int(self.w * (0.47 if not self.is_vertical else 0.10)) + pw - 8,
+                             int(self.h * (0.14 if not self.is_vertical else 0.36)) + ph - 8),
+                         color=(235, 235, 235), width=2, handle=int(6 * self.s))
         return self._finish(img, add_vig=True)
 
     # --- Scene 3: article_highlight (V1 0:16, 1:02, V2 0:02.3) ---
@@ -785,20 +958,36 @@ class Renderer:
             hy += int(76 * self.s)
         d.text((margin_x, hy + int(10 * self.s)), meta, font=f_meta, fill=(90, 95, 105))
 
-        # Hero photo/clip below headline with circular target reticle
+        # Hero photo/clip mounted as a crisp torn-paper archival clipping with target reticle
         img_y = hy + int(74 * self.s)
         img_w = self.w - margin_x * 2
-        img_h = max(int(200 * self.s), int(self.h * 0.80) - img_y)
+        img_h = max(int(200 * self.s), int(self.h * 0.79) - img_y)
         media_name = sc.get("clip") or sc.get("image")
         hero = self.assets.fit_at(media_name, img_w, img_h, t, "cover", hl_col).convert("RGB")
-        # Gentle push-in inside the frame
-        z = 1.0 + 0.08 * p
+        # Gentle push-in inside the clipping
+        z = 1.0 + 0.07 * p
         zh_im = hero.resize((int(img_w * z), int(img_h * z)), Image.Resampling.BILINEAR)
         crop_x = int((zh_im.width - img_w) / 2)
         crop_y = int((zh_im.height - img_h) / 2)
-        img.paste(zh_im.crop((crop_x, crop_y, crop_x + img_w, crop_y + img_h)), (margin_x, img_y))
-        d = ImageDraw.Draw(img)
-        d.rectangle([margin_x, img_y, margin_x + img_w, img_y + img_h], outline=PALETTE["ink"], width=3)
+        cropped = zh_im.crop((crop_x, crop_y, crop_x + img_w, crop_y + img_h))
+        if self.assets.is_video(media_name):
+            img.paste(cropped, (margin_x, img_y))
+            d = ImageDraw.Draw(img)
+            d.rectangle([margin_x, img_y, margin_x + img_w, img_y + img_h], outline=PALETTE["ink"], width=3)
+        else:
+            tear_m = self._cached(
+                ("ah_torn_mask", img_w, img_h),
+                lambda: torn_paper_card(Image.new("RGB", (img_w, img_h), (255, 255, 255)),
+                                        tear_px=max(6, int(10 * self.s)), seed=31, rim_px=max(4, int(6 * self.s))),
+            )
+            # Fast compose using cached torn silhouette & shadow!
+            pad = (tear_m.width - img_w) // 2
+            rgba = img.convert("RGBA")
+            ox, oy = margin_x - pad, img_y - pad
+            rgba.alpha_composite(tear_m, (ox, oy))
+            rgba.paste(cropped, (margin_x, img_y))
+            img = rgba.convert("RGB")
+            d = ImageDraw.Draw(img)
 
         # Animated target reticle locking onto hero center
         rp = ease_out_cubic(min(1.0, max(0.0, (t - 0.45) / 0.5)))
@@ -1232,21 +1421,40 @@ class Renderer:
 def transition_frames_count(name: str, fps: int) -> int:
     mapping = {
         "cut": 0,
-        "flash_white": max(3, int(fps * 0.16)),
-        "split_invert": max(5, int(fps * 0.25)),
-        "glitch_invert": max(5, int(fps * 0.25)),
-        "stretch_cut": max(5, int(fps * 0.25)),
-        "whip_left": max(6, int(fps * 0.33)),
-        "whip_right": max(6, int(fps * 0.33)),
-        "ink_splatter": max(8, int(fps * 0.42)),
+        "flash_white": max(4, int(fps * 0.16)),
+        "split_invert": max(6, int(fps * 0.25)),
+        "glitch_invert": max(6, int(fps * 0.25)),
+        "stretch_cut": max(6, int(fps * 0.25)),
+        "whip_left": max(8, int(fps * 0.33)),
+        "whip_right": max(8, int(fps * 0.33)),
+        "ink_splatter": max(11, int(fps * 0.42)),
+        "torn_wipe": max(10, int(fps * 0.38)),
     }
-    return mapping.get(name, max(5, int(fps * 0.25)))
+    return mapping.get(name, max(6, int(fps * 0.25)))
 
 
 def apply_transition(name: str, a: np.ndarray, b: np.ndarray, u: float) -> np.ndarray:
     """Blend frame `a` (outgoing) → `b` (incoming) at progress u ∈ [0, 1]."""
     h, w, _ = a.shape
     u = clamp(u)
+
+    if name == "torn_wipe":
+        # Jagged ripped-paper sweep revealing next scene with fibrous off-white tear rim + shadow!
+        e = ease_in_out_cubic(u)
+        prof = _jagged_edge(h, max(18.0, w * 0.022), seed=77)
+        edge_x = (w + 90) * e - 45 + prof[:, None]
+        xx = np.arange(w, dtype=np.float32)[None, :]
+        dist = xx - edge_x
+        out = a.astype(np.float32)
+        in_b = dist < -14
+        rim = (dist >= -14) & (dist < 4)
+        shad = (dist >= 4) & (dist < 30)
+        out[np.broadcast_to(in_b, (h, w))] = b[np.broadcast_to(in_b, (h, w))]
+        out[np.broadcast_to(rim, (h, w))] = np.array(PALETTE["paper_hi"], dtype=np.float32)
+        if np.any(shad):
+            atten = np.clip((dist - 4.0) / 26.0, 0.35, 1.0)[:, :, None]
+            out = np.where(shad[:, :, None], out * atten, out)
+        return np.clip(out, 0, 255).astype(np.uint8)
 
     if name == "split_invert":
         # Exact V1 signature: horizontal 50/50 split with luminance-inverted band flash!
@@ -1365,11 +1573,13 @@ def main() -> int:
         w, h = (540, 960) if args.preview else (1080, 1920)
     else:
         w, h = (960, 540) if args.preview else (1920, 1080)
-    fps = int(sb.get("fps", 24))
+    fps = int(sb.get("fps", 30))
     voice = sb.get("voice", "en-US-AndrewMultilingualNeural")
     rate = sb.get("voice_rate", "+8%")
     show_captions = bool(sb.get("captions", True))
     accent = sb.get("accent", "green")
+    global ACTIVE_FONT_PAIR
+    ACTIVE_FONT_PAIR = sb.get("font_pair", "swiss")
     enable_bed = bool(sb.get("music", True)) and not args.no_sfx
 
     base_dir = sb_path.parent

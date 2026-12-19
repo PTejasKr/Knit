@@ -1,6 +1,7 @@
 {
   "aspect": "16:9",
-  "fps": 24,
+  "fps": 30,
+  "font_pair": "swiss",
   "accent": "green",
   "voice": "en-US-AndrewMultilingualNeural",
   "voice_rate": "+8%",

@@ -1,10 +1,10 @@
 # Knit
 
-Basically a better video generator skill for AI CLIs & MCPs — fast, low-token, deterministic 24 fps demo & explainer MP4s for **Claude Code**, **Hermes**, **Codex**, and any Agent Skills CLI.
+Basically a better video generator skill for AI CLIs & MCPs — fast, low-token, deterministic **30 fps** demo & explainer MP4s for **Claude Code**, **Hermes**, **Codex**, and any Agent Skills CLI.
 
 [![Knit Demo Preview](assets/knit_preview.gif)](assets/knit_demo.mp4)
 
-> **[Watch / download the full 1080p narrated demo (`assets/knit_demo.mp4`, 73 s, 10.6 MB)](assets/knit_demo.mp4)** — generated entirely by Knit itself.
+> **[Watch / download the full 1080p 30 fps narrated demo (`assets/knit_demo.mp4`, 73 s, 10.9 MB)](assets/knit_demo.mp4)** — generated entirely by Knit itself.
 
 Instead of burning 10,000+ tokens generating React/Remotion/AE code, the agent writes a compact ~60-line `storyboard.json` and Knit's local Python scripts handle everything else: asset extraction, live browser/3D capture, `edge-tts` narration, word-highlight captions, transitions, diagrams, procedural SFX, and `loudnorm` MP4 rendering.
 
@@ -54,7 +54,9 @@ Flags: `--preview` (fast 540p draft), `--no-tts` (silent timing check), `--no-sf
 ## Features
 
 - **11 Scene Templates:** `title_echo`, `halftone_dossier`, `article_highlight`, `marquee_focus`, `stat_slam`, `diagram_flow`, `diagram_rays`, `compare_cards`, `tile_slam`, `scramble_text`, `media_showcase`
-- **7 Signature Transitions:** `split_invert`, `glitch_invert`, `ink_splatter`, `stretch_cut`, `whip_left`, `whip_right`, `flash_white` (+ `cut`)
+- **8 Signature Transitions:** `split_invert`, `torn_wipe` (ripped-paper edge reveal), `glitch_invert`, `ink_splatter`, `stretch_cut`, `whip_left`, `whip_right`, `flash_white` (+ `cut`)
+- **Bundled Poster Font Pairings (SIL OFL):** `swiss` (`Space Grotesk` + `Anton` + `Inter` + `JetBrains Mono` + `UnifrakturMaguntia`), `editorial` (`Playfair Display` + `Bebas Neue` + `Inter` + `Space Mono`), `brutalist` (`Syne` + `Anton` + `Inter` + `Space Mono`)
+- **Tactile Paper & Framing:** Procedural warm newsprint fiber texture, torn-paper deckle edges with contact shadows, halftone dots, and subtle poster registration framing
 - **Live Video Clip Support:** Drop `.mp4` / `.webm` / `.mov` UI recordings or 3D turntables right into `assets/` and reference them with `"clip"` or `"image"`
 - **Broadcast Audio:** Cached `edge-tts` narration, word-highlight captions, transition-synced procedural SFX, subtle ambient bed, and `ffmpeg loudnorm` mastering (−16 LUFS)
 - **Browser MCP Friendly:** Works natively alongside Playwright / Chrome DevTools / Puppeteer MCPs (see [`references/capture_guide.md`](references/capture_guide.md))

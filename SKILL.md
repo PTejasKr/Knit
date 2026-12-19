@@ -5,7 +5,7 @@ description: Use when turning a project, screenshots, photos, or idea into a fas
 
 # Knit
 
-Generates 24fps H.264 MP4 demo/explainer videos using **minimal tokens**: Claude writes only a tiny `storyboard.json` (~50–90 lines); local Python scripts handle asset extraction, `edge-tts` narration, word-synced captions, procedural SFX, animations, and rendering.
+Generates 30fps H.264 MP4 demo/explainer videos using **minimal tokens**: Claude writes only a tiny `storyboard.json` (~50–90 lines); local Python scripts handle asset extraction, `edge-tts` narration, word-synced captions, procedural SFX, tactile paper/torn-edge textures, bundled SIL-OFL poster fonts, and rendering.
 
 No React/Remotion/AE boilerplate needed.
 
@@ -42,7 +42,8 @@ No React/Remotion/AE boilerplate needed.
 ```json
 {
   "aspect": "16:9",
-  "fps": 24,
+  "fps": 30,
+  "font_pair": "swiss",
   "accent": "green",
   "voice": "en-US-AndrewMultilingualNeural",
   "voice_rate": "+8%",
@@ -70,8 +71,9 @@ No React/Remotion/AE boilerplate needed.
 
 ## Available Options
 
+- **Font pairings (`"font_pair"`):** `swiss` (default: Space Grotesk + Anton + Inter + JetBrains Mono + UnifrakturMaguntia), `editorial` (Playfair Display + Bebas Neue + Inter + Space Mono), `brutalist` (Syne + Anton + Inter + Space Mono) — bundled as SIL-OFL `.ttf` in `fonts/`.
 - **Accents:** `green` (`#76B900`), `red` (`#CC222A`), `amber` (`#F5A623`), `yellow` (`#FFE030`), `cyan` (`#29B6F6`), or `#RRGGBB`.
-- **Transitions:** `split_invert` (signature 50/50 luma-invert wipe), `glitch_invert` (negative + slice shift + RGB split), `ink_splatter` (expanding organic blot), `stretch_cut`, `whip_left`, `whip_right`, `flash_white`, `cut`.
+- **Transitions:** `split_invert` (signature 50/50 luma-invert wipe), `torn_wipe` (ripped paper sheet edge reveal), `glitch_invert` (negative + slice shift + RGB split), `ink_splatter` (expanding organic blot), `stretch_cut`, `whip_left`, `whip_right`, `flash_white`, `cut`.
 - **Scene keys** (`image` or `clip` accepts PNG/JPG/WebP **or live `.mp4`/`.webm`/`.mov` recordings** in `media_showcase`, `marquee_focus`, `article_highlight`, `compare_cards`):
   - `title_echo`: `image`, `title`, `subtitle`, `stroke`
   - `halftone_dossier`: `image`, `title` (gothic header), `subtitle`

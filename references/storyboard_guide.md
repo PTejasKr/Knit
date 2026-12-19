@@ -23,7 +23,14 @@ Use this 6-beat arc (inspired by *"Stealth is so much weirder than I thought..."
 
 ## Palette Pairings
 
-- **Tech / AI / Performance:** default `accent: "green"` (`#76B900`) + `dark` + `paper` flowcharts
-- **Security / Bug / Breakdown:** `accent: "red"` (`#CC222A`) + `halftone_dossier`
-- **Finance / Research / News:** `accent: "amber"` (`#F5A623`) + `article_highlight`
-- **Developer Tool / Physics:** `accent: "cyan"` (`#29B6F6`) + `blueprint` diagrams
+- **Tech / AI / Performance:** default `accent: "green"` (`#76B900`) + `font_pair: "swiss"` + `paper` flowcharts
+- **Security / Bug / Breakdown:** `accent: "red"` (`#CC222A`) + `font_pair: "brutalist"` + `halftone_dossier`
+- **Finance / Research / News:** `accent: "amber"` (`#F5A623`) + `font_pair: "editorial"` + `article_highlight`
+- **Developer Tool / Physics:** `accent: "cyan"` (`#29B6F6`) + `font_pair: "swiss"` + `blueprint` diagrams
+
+## Bundled Poster Font Pairings (Free SIL OFL Google Fonts)
+
+All fonts ship in `<SKILL_DIR>/fonts/` — zero OS install required:
+- **`swiss` *(default)*:** `Space Grotesk Bold` (display) · `Anton` (giant stats) · `Inter` (body/captions) · `JetBrains Mono` (HUD/decode) · `UnifrakturMaguntia` (gothic dossier)
+- **`editorial`:** `Playfair Display ExtraBold` (display) · `Bebas Neue` (stats) · `Inter` (body/captions) · `Space Mono` (metadata)
+- **`brutalist`:** `Syne ExtraBold` (display) · `Anton` (stats) · `Inter` (body/captions) · `Space Mono` (metadata)
