@@ -4,6 +4,7 @@
 __pycache__/
 *.pyc
 *.mp4
+!assets/knit_demo.mp4
 *.webm
 *.mov
 *.wav

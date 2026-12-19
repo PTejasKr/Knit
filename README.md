@@ -2,6 +2,10 @@
 
 Basically a better video generator skill for AI CLIs & MCPs — fast, low-token, deterministic 24 fps demo & explainer MP4s for **Claude Code**, **Hermes**, **Codex**, and any Agent Skills CLI.
 
+[![Knit Demo Preview](assets/knit_preview.gif)](assets/knit_demo.mp4)
+
+> **[Watch / download the full 1080p narrated demo (`assets/knit_demo.mp4`, 73 s, 10.6 MB)](assets/knit_demo.mp4)** — generated entirely by Knit itself.
+
 Instead of burning 10,000+ tokens generating React/Remotion/AE code, the agent writes a compact ~60-line `storyboard.json` and Knit's local Python scripts handle everything else: asset extraction, live browser/3D capture, `edge-tts` narration, word-highlight captions, transitions, diagrams, procedural SFX, and `loudnorm` MP4 rendering.
 
 ## Install
