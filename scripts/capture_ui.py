@@ -35,6 +35,49 @@ import sys
 from pathlib import Path
 
 
+CURSOR_JS = r"""
+(() => {
+  if (document.getElementById('__knit_cursor')) return;
+  const c = document.createElement('div');
+  c.id = '__knit_cursor';
+  c.style.cssText = 'position:fixed;top:0;left:0;width:22px;height:22px;border-radius:50%;' +
+    'background:rgba(118,185,0,0.92);border:2px solid #fff;box-shadow:0 2px 10px rgba(0,0,0,.45);' +
+    'pointer-events:none;z-index:2147483647;transform:translate(-50%,-50%);transition:transform .08s ease;';
+  document.documentElement.appendChild(c);
+  window.addEventListener('mousemove', e => { c.style.left = e.clientX + 'px'; c.style.top = e.clientY + 'px'; }, true);
+  window.addEventListener('mousedown', e => {
+    c.style.transform = 'translate(-50%,-50%) scale(0.75)';
+    const r = document.createElement('div');
+    r.style.cssText = `position:fixed;left:${e.clientX}px;top:${e.clientY}px;width:14px;height:14px;` +
+      'border:3px solid rgba(118,185,0,.95);border-radius:50%;pointer-events:none;z-index:2147483646;' +
+      'transform:translate(-50%,-50%) scale(1);opacity:1;transition:transform .38s ease,opacity .38s ease;';
+    document.documentElement.appendChild(r);
+    requestAnimationFrame(() => { r.style.transform = 'translate(-50%,-50%) scale(3.2)'; r.style.opacity = '0'; });
+    setTimeout(() => r.remove(), 420);
+  }, true);
+  window.addEventListener('mouseup', () => { c.style.transform = 'translate(-50%,-50%) scale(1)'; }, true);
+})();
+"""
+
+
+def discover_elements(page) -> list[dict]:
+    """Phase 1 (Discover) from ui-demo best practice: dump visible interactive controls."""
+    return page.evaluate("""() => {
+      const out = [];
+      document.querySelectorAll('button, a, input, select, textarea, [role="button"], [contenteditable="true"]').forEach(el => {
+        if (!el.offsetParent) return;
+        out.push({
+          tag: el.tagName.toLowerCase(),
+          type: el.type || '',
+          text: (el.innerText || el.value || el.placeholder || '').trim().replace(/\\s+/g, ' ').slice(0, 48),
+          id: el.id || '',
+          name: el.name || '',
+        });
+      });
+      return out.slice(0, 60);
+    }""")
+
+
 def convert_to_mp4(webm_path: Path, mp4_path: Path) -> bool:
     if not shutil.which("ffmpeg"):
         return False
@@ -87,6 +130,7 @@ def main() -> int:
     ap.add_argument("--plan", help="Optional JSON action list for clicking/scrolling/orbiting")
     ap.add_argument("--record", action="store_true", help="Record walkthrough video clip (.mp4)")
     ap.add_argument("--orbit", action="store_true", help="Auto-orbit 3D canvas for multi-angle shots")
+    ap.add_argument("--discover", action="store_true", help="List visible interactive elements (Phase 1 Discover)")
     ap.add_argument("--width", type=int, default=1920)
     ap.add_argument("--height", type=int, default=1080)
     ap.add_argument("--wait", type=int, default=1200, help="Initial settle wait (ms)")
@@ -124,18 +168,42 @@ def main() -> int:
         page.goto(args.url, wait_until="networkidle", timeout=45000)
         page.wait_for_timeout(args.wait)
 
+        if args.discover:
+            els = discover_elements(page)
+            print(f"DISCOVERED: {len(els)} visible interactive elements")
+            for e in els:
+                meta = f"#{e['id']}" if e["id"] else (f"[name={e['name']}]" if e["name"] else e["type"])
+                print(f"  - <{e['tag']} {meta}> {e['text']}")
+            ctx.close()
+            browser.close()
+            return 0
+
+        if args.record:
+            page.evaluate(CURSOR_JS)
+
         if plan:
             shot_idx = 1
             for step in plan:
                 act = step.get("action", "").lower()
                 if act == "wait":
                     page.wait_for_timeout(int(step.get("ms", 600)))
-                elif act == "click":
-                    page.locator(step["selector"]).first.click(timeout=10000)
-                elif act == "fill":
-                    page.locator(step["selector"]).first.fill(step.get("value", ""), timeout=10000)
-                elif act == "hover":
-                    page.locator(step["selector"]).first.hover(timeout=10000)
+                elif act in ("click", "fill", "hover"):
+                    sel = step["selector"]
+                    loc = page.locator(sel).first
+                    if loc.count() == 0:
+                        vis = discover_elements(page)[:12]
+                        print(f"REHEARSAL_FAIL: selector '{sel}' not found. Sample visible controls:", file=sys.stderr)
+                        for v in vis:
+                            print(f"  <{v['tag']}> {v['text']}", file=sys.stderr)
+                        ctx.close()
+                        browser.close()
+                        return 3
+                    if act == "click":
+                        loc.click(timeout=10000)
+                    elif act == "fill":
+                        loc.fill(step.get("value", ""), timeout=10000)
+                    else:
+                        loc.hover(timeout=10000)
                 elif act == "scroll":
                     page.mouse.wheel(0, int(step.get("dy", 500)))
                     page.wait_for_timeout(350)

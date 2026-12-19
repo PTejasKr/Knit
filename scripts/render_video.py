@@ -594,7 +594,11 @@ def draw_text_centered(d: ImageDraw.ImageDraw, cx: int, cy: int, text: str,
 # ---------------------------------------------------------------------------
 async def _synth_edge(text: str, out_mp3: Path, voice: str, rate: str) -> list[dict[str, Any]]:
     import edge_tts
-    comm = edge_tts.Communicate(text=text, voice=voice, rate=rate)
+    # edge-tts 7+ defaults to SentenceBoundary; explicitly request WordBoundary for true neural sync!
+    try:
+        comm = edge_tts.Communicate(text=text, voice=voice, rate=rate, boundary="WordBoundary")
+    except TypeError:
+        comm = edge_tts.Communicate(text=text, voice=voice, rate=rate)
     words: list[dict[str, Any]] = []
     with open(out_mp3, "wb") as f:
         async for chunk in comm.stream():
@@ -634,7 +638,7 @@ def synthesize_scene_audio(scenes: list[dict], work_dir: Path, voice: str, rate:
 
         if narr and use_tts:
             import hashlib
-            hkey = hashlib.md5(f"{voice}|{rate}|{narr}".encode("utf-8")).hexdigest()[:10]
+            hkey = hashlib.md5(f"wb|{voice}|{rate}|{narr}".encode("utf-8")).hexdigest()[:10]
             mp3 = audio_dir / f"s{i:02d}_{hkey}.mp3"
             meta_json = audio_dir / f"s{i:02d}_{hkey}.json"
             try:
@@ -1514,6 +1518,7 @@ def transition_frames_count(name: str, fps: int) -> int:
         "push_left": max(9, int(fps * 0.34)),
         "push_up": max(9, int(fps * 0.34)),
         "zoom_blur": max(9, int(fps * 0.34)),
+        "fade": max(8, int(fps * 0.32)),
     }
     return mapping.get(name, max(6, int(fps * 0.25)))
 
@@ -1522,6 +1527,10 @@ def apply_transition(name: str, a: np.ndarray, b: np.ndarray, u: float) -> np.nd
     """Blend frame `a` (outgoing) → `b` (incoming) at progress u ∈ [0, 1]."""
     h, w, _ = a.shape
     u = clamp(u)
+
+    if name == "fade":
+        e = ease_in_out_cubic(u)
+        return np.clip(a.astype(np.float32) * (1.0 - e) + b.astype(np.float32) * e, 0, 255).astype(np.uint8)
 
     if name == "push_left" or name == "push_up":
         # Paired depth push: outgoing scales subtly down & dims while incoming glides in
@@ -1672,6 +1681,33 @@ def apply_transition(name: str, a: np.ndarray, b: np.ndarray, u: float) -> np.nd
     return b if u >= 0.5 else a
 
 
+KNOWN_SCENES = {
+    "title_echo", "halftone_dossier", "article_highlight", "marquee_focus",
+    "stat_slam", "diagram_flow", "diagram_rays", "compare_cards",
+    "tile_slam", "scramble_text", "media_showcase",
+}
+KNOWN_TRANSITIONS = {
+    "cut", "fade", "flash_white", "split_invert", "glitch_invert", "stretch_cut",
+    "whip_left", "whip_right", "ink_splatter", "torn_wipe", "push_left", "push_up", "zoom_blur",
+}
+
+
+def validate_storyboard(sb: dict) -> list[str]:
+    """Preflight check (catches typos in scene/transition/font_pair before burning render time)."""
+    warns: list[str] = []
+    fp = sb.get("font_pair", "swiss")
+    if fp not in FONT_PAIRINGS:
+        warns.append(f"Unknown font_pair '{fp}', falling back to 'swiss'")
+    for i, sc in enumerate(sb.get("scenes", [])):
+        st = sc.get("type", "media_showcase")
+        if st not in KNOWN_SCENES:
+            warns.append(f"Scene {i+1}: unknown type '{st}', falling back to 'media_showcase'")
+        tr = sc.get("transition")
+        if tr and tr not in KNOWN_TRANSITIONS:
+            warns.append(f"Scene {i+1}: unknown transition '{tr}', falling back to default wipe")
+    return warns
+
+
 # ---------------------------------------------------------------------------
 # Main render pipeline
 # ---------------------------------------------------------------------------
@@ -1720,17 +1756,33 @@ def main() -> int:
     if not scenes:
         print("ERROR: storyboard has no scenes", file=sys.stderr)
         return 1
+    for wn in validate_storyboard(sb):
+        print(f"  [warn] {wn}", file=sys.stderr)
 
     print(f"Synthesizing narration for {len(scenes)} scenes (tts={'on' if not args.no_tts else 'off'})...", flush=True)
     tts_recs = synthesize_scene_audio(scenes, work_dir, voice, rate, use_tts=not args.no_tts)
 
-    # Calculate scene start timestamps
-    scene_starts = []
-    cur_t = 0.0
-    for rec in tts_recs:
-        scene_starts.append(cur_t)
-        cur_t += rec["duration"]
-    total_dur = cur_t
+    # Snap each scene duration to exact integer frame boundaries (zero cumulative A/V drift!)
+    scene_starts: list[float] = []
+    timeline: list[dict[str, Any]] = []
+    cur_frame = 0
+    for i, (sc, rec) in enumerate(zip(scenes, tts_recs)):
+        n_fr = max(1, int(round(rec["duration"] * fps)))
+        snapped_dur = n_fr / fps
+        rec["duration"] = snapped_dur
+        rec["n_frames"] = n_fr
+        start_s = cur_frame / fps
+        scene_starts.append(start_s)
+        timeline.append({
+            "index": i + 1, "type": sc.get("type", "media_showcase"),
+            "transition": sc.get("transition", "split_invert") if i > 0 else "cut",
+            "start_frame": cur_frame, "end_frame": cur_frame + n_fr,
+            "start_s": round(start_s, 3), "duration_s": round(snapped_dur, 3),
+            "word_timings": len(rec["words"]),
+        })
+        cur_frame += n_fr
+    total_dur = cur_frame / fps
+    (work_dir / "timeline.json").write_text(json.dumps(timeline, indent=2), encoding="utf-8")
 
     wav_path = work_dir / "mix.wav"
     print(f"Building audio track ({total_dur:.1f}s)...", flush=True)
@@ -1754,13 +1806,16 @@ def main() -> int:
     print(f"Rendering {len(scenes)} scenes at {w}x{h} @ {fps}fps -> {out_path.name}", flush=True)
     prev_tail: np.ndarray | None = None
     frames_written = 0
+    qa_tiles: list[tuple[str, np.ndarray]] = []
+    poster_saved = False
 
     for i, (sc, rec) in enumerate(zip(scenes, tts_recs)):
         dur = rec["duration"]
-        n_frames = max(1, int(round(dur * fps)))
+        n_frames = rec["n_frames"]
+        mid_fi = min(n_frames - 1, max(0, int(n_frames * 0.55)))
         tr_name = sc.get("transition", "split_invert") if i > 0 else "cut"
         tr_n = min(n_frames // 2, transition_frames_count(tr_name, fps))
-        print(f"  [{i+1}/{len(scenes)}] {sc.get('type')} ({dur:.1f}s, {tr_name})", flush=True)
+        print(f"  [{i+1}/{len(scenes)}] {sc.get('type')} ({dur:.2f}s, {n_frames}f, {tr_name})", flush=True)
 
         for fi in range(n_frames):
             t_local = fi / fps
@@ -1769,6 +1824,12 @@ def main() -> int:
                 frame = apply_transition(tr_name, prev_tail, frame, (fi + 1) / (tr_n + 1))
             proc.stdin.write(frame.tobytes())
             frames_written += 1
+            if fi == mid_fi:
+                thumb = cv2.resize(frame, (480, 270) if w >= h else (270, 480), interpolation=cv2.INTER_AREA)
+                qa_tiles.append((f"{i+1}:{sc.get('type', 'scene')}", thumb))
+                if i == 0 and not poster_saved:
+                    Image.fromarray(frame).save(work_dir / "poster.png")
+                    poster_saved = True
             if fi == n_frames - 1:
                 prev_tail = frame
 
@@ -1779,8 +1840,25 @@ def main() -> int:
         print(f"ERROR: ffmpeg exited with {rc}", file=sys.stderr)
         return rc
 
+    # Zero-cost QA contact sheet captured straight from RAM during render!
+    if qa_tiles:
+        cols = min(4, len(qa_tiles))
+        rows = (len(qa_tiles) + cols - 1) // cols
+        th, tw, _ = qa_tiles[0][1].shape
+        sheet = Image.new("RGB", (cols * tw, rows * th), (12, 12, 14))
+        sd = ImageDraw.Draw(sheet)
+        qf = get_font("mono", 16)
+        for idx, (lbl, arr) in enumerate(qa_tiles):
+            r, c = divmod(idx, cols)
+            sheet.paste(Image.fromarray(arr), (c * tw, r * th))
+            sd.rectangle([c * tw + 4, r * th + 4, c * tw + 12 + int(sd.textlength(lbl, font=qf)), r * th + 28],
+                         fill=(0, 0, 0))
+            sd.text((c * tw + 8, r * th + 6), lbl, fill=(118, 255, 110), font=qf)
+        sheet.save(work_dir / "qa_sheet.jpg", quality=88)
+
     size_mb = out_path.stat().st_size / (1024 * 1024)
-    print(f"DONE: {out_path} ({frames_written} frames, {total_dur:.1f}s, {size_mb:.2f} MB)")
+    print(f"DONE: {out_path} ({frames_written} frames, {total_dur:.2f}s, {size_mb:.2f} MB)", flush=True)
+    print(f"QA:   {work_dir / 'qa_sheet.jpg'} | {work_dir / 'poster.png'} | {work_dir / 'timeline.json'}", flush=True)
     return 0
 
 

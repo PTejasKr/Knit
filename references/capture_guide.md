@@ -16,7 +16,10 @@ Most browser MCPs only take still screenshots. Use `capture_ui.py` to record rea
 # Install once if missing (no browser download needed if Chrome/Edge exists)
 pip install playwright
 
-# Capture UI screenshots + ui_walkthrough.mp4
+# Discover visible interactive controls first (so plan.json selectors never guess)
+python "<SKILL_DIR>/scripts/capture_ui.py" "http://localhost:3000" "<video_dir>" --discover
+
+# Capture UI screenshots + ui_walkthrough.mp4 (includes visible cursor & click ripples)
 python "<SKILL_DIR>/scripts/capture_ui.py" "http://localhost:3000" "<video_dir>" --record
 
 # Scripted multi-step flow (click/fill/hover/scroll/wait/orbit/shot)

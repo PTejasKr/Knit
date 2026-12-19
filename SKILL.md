@@ -73,7 +73,7 @@ No React/Remotion/AE boilerplate needed.
 
 - **Font pairings (`"font_pair"`):** `swiss` (default: Space Grotesk + Anton + Inter + JetBrains Mono + UnifrakturMaguntia), `editorial` (Playfair Display + Bebas Neue + Inter + Space Mono), `brutalist` (Syne + Anton + Inter + Space Mono) — bundled as SIL-OFL `.ttf` in `fonts/`.
 - **Accents:** `green` (`#76B900`), `red` (`#CC222A`), `amber` (`#F5A623`), `yellow` (`#FFE030`), `cyan` (`#29B6F6`), or `#RRGGBB`.
-- **Transitions:** `split_invert` (signature 50/50 luma-invert wipe), `torn_wipe` (ripped paper sheet edge reveal), `push_left` / `push_up` (paired depth slide), `zoom_blur` (smooth camera punch crossfade), `glitch_invert` (negative + slice shift + RGB split), `ink_splatter` (expanding organic blot), `stretch_cut`, `whip_left`, `whip_right`, `flash_white`, `cut`.
+- **Transitions:** `split_invert` (signature 50/50 luma-invert wipe), `torn_wipe` (ripped paper sheet edge reveal), `push_left` / `push_up` (paired depth slide), `zoom_blur` (smooth camera punch crossfade), `glitch_invert` (negative + slice shift + RGB split), `ink_splatter` (expanding organic blot), `stretch_cut`, `whip_left`, `whip_right`, `flash_white`, `fade`, `cut`.
 - **Scene keys** (`image` or `clip` accepts PNG/JPG/WebP **or live `.mp4`/`.webm`/`.mov` recordings** in `media_showcase`, `marquee_focus`, `article_highlight`, `compare_cards`):
   - `title_echo`: `image`, `title`, `subtitle`, `stroke`
   - `halftone_dossier`: `image`, `title` (gothic header), `subtitle`
@@ -95,4 +95,4 @@ Requires `ffmpeg`/`ffprobe` on PATH and Python packages: `opencv-python`, `pillo
 
 - Alternate **Gear A** dark editorial slams with **Gear B** drafting-grid/blueprint explanations — never stack 3 heavy dark scenes or 3 slow diagrams in a row.
 - Keep narration crisp, conversational, curiosity-first (see `references/storyboard_guide.md`). No filler intros ("Welcome back", "In this video").
-- Verify `output.mp4` exists and inspect a quick contact sheet of key frames if visuals look uncertain.
+- Verify `output.mp4` exists and inspect the auto-generated `.render_cache/qa_sheet.jpg` (plus `poster.png` and `timeline.json`) emitted on every render.

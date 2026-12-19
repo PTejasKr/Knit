@@ -58,11 +58,11 @@ Flags: `--preview` (fast 540p draft), `--no-tts` (silent timing check), `--no-sf
 ## Features
 
 - **11 Scene Templates:** `title_echo`, `halftone_dossier`, `article_highlight`, `marquee_focus`, `stat_slam`, `diagram_flow`, `diagram_rays`, `compare_cards`, `tile_slam`, `scramble_text`, `media_showcase`
-- **11 Signature Transitions:** `split_invert`, `torn_wipe`, `push_left`, `push_up`, `zoom_blur`, `glitch_invert`, `ink_splatter`, `stretch_cut`, `whip_left`, `whip_right`, `flash_white` (+ `cut`)
+- **12 Signature Transitions:** `split_invert`, `torn_wipe`, `push_left`, `push_up`, `zoom_blur`, `glitch_invert`, `ink_splatter`, `stretch_cut`, `whip_left`, `whip_right`, `flash_white`, `fade` (+ `cut`)
 - **Bundled Poster Font Pairings (SIL OFL):** `swiss` (`Space Grotesk` + `Anton` + `Inter` + `JetBrains Mono` + `UnifrakturMaguntia`), `editorial` (`Playfair Display` + `Bebas Neue` + `Inter` + `Space Mono`), `brutalist` (`Syne` + `Anton` + `Inter` + `Space Mono`)
 - **Tactile Paper & Framing:** Procedural warm newsprint fiber texture, torn-paper deckle edges with contact shadows, halftone dots, and subtle poster registration framing
 - **Live Video Clip Support:** Drop `.mp4` / `.webm` / `.mov` UI recordings or 3D turntables right into `assets/` and reference them with `"clip"` or `"image"`
-- **Broadcast Audio:** Cached `edge-tts` narration, word-highlight captions, transition-synced procedural SFX, subtle ambient bed, and `ffmpeg loudnorm` mastering (−16 LUFS)
+- **Broadcast Audio & QA:** Cached `edge-tts` narration with neural `WordBoundary` sync, integer frame-snapped cuts, balanced word-highlight captions, procedural SFX, `loudnorm` mastering (−16 LUFS), plus auto-generated `qa_sheet.jpg`, `poster.png`, and `timeline.json`
 - **Browser MCP Friendly:** Works natively alongside Playwright / Chrome DevTools / Puppeteer MCPs (see [`references/capture_guide.md`](references/capture_guide.md))
 
 See [`SKILL.md`](SKILL.md) for the compact schema and [`references/storyboard_guide.md`](references/storyboard_guide.md) for the 6-beat storytelling guide.
