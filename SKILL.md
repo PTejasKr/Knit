@@ -74,13 +74,14 @@ No React/Remotion/AE boilerplate needed.
 - **Font pairings (`"font_pair"`):** `swiss` (default: Space Grotesk + Anton + Inter + JetBrains Mono + UnifrakturMaguntia), `editorial` (Playfair Display + Bebas Neue + Inter + Space Mono), `brutalist` (Syne + Anton + Inter + Space Mono) — bundled as SIL-OFL `.ttf` in `fonts/`.
 - **Accents:** `green` (`#76B900`), `red` (`#CC222A`), `amber` (`#F5A623`), `yellow` (`#FFE030`), `cyan` (`#29B6F6`), or `#RRGGBB`.
 - **Transitions:** `split_invert` (signature 50/50 luma-invert wipe), `torn_wipe` (ripped paper sheet edge reveal), `push_left` / `push_up` (paired depth slide), `zoom_blur` (smooth camera punch crossfade), `glitch_invert` (negative + slice shift + RGB split), `ink_splatter` (expanding organic blot), `stretch_cut`, `whip_left`, `whip_right`, `flash_white`, `fade`, `cut`.
+- **Cutout shapes (`"shape"`):** `circle`, `hex`, `octagon`, `wafer` (scalloped stamp), `arch`, `pill`, `diamond`, `torn`, `rect` — preserves transparent PNG silhouettes automatically. Defaults: `title_echo`=`arch`, `halftone_dossier`=`hex`, `diagram_flow`=alternating `circle`/`hex`/`wafer`/`arch`/`diamond`, `article_highlight`=`torn`.
 - **Scene keys** (`image` or `clip` accepts PNG/JPG/WebP **or live `.mp4`/`.webm`/`.mov` recordings** in `media_showcase`, `marquee_focus`, `article_highlight`, `compare_cards`):
-  - `title_echo`: `image`, `title`, `subtitle`, `stroke`
-  - `halftone_dossier`: `image`, `title` (gothic header), `subtitle`
-  - `article_highlight`: `image`, `source`, `title`, `highlight` (words), `subtitle`, `focus_x`, `focus_y`
+  - `title_echo`: `image`, `title`, `subtitle`, `stroke`, `shape`
+  - `halftone_dossier`: `image`, `title` (gothic header), `subtitle`, `shape`
+  - `article_highlight`: `image`, `source`, `title`, `highlight` (words), `subtitle`, `shape`, `focus_x`, `focus_y`
   - `marquee_focus`: `image`, `badge`, `subtitle`
   - `stat_slam`: `value`, `unit`, `kicker`, `accent`
-  - `diagram_flow`: `theme` (`paper`/`blueprint`), `title`, `subtitle`, `nodes`: `[{label, sub, image}]` (2–5)
+  - `diagram_flow`: `theme` (`paper`/`blueprint`), `title`, `subtitle`, `shape`, `nodes`: `[{label, sub, image, shape}]` (2–5)
   - `diagram_rays`: `title`, `left_label`, `left_metric`, `right_label`, `right_metric`
   - `compare_cards`: `cards`: `[{value, label, image}]` (2–3)
   - `tile_slam`: `title`, `images` (array; auto-uses `assets/`)

@@ -515,6 +515,136 @@ def torn_paper_card(img: Image.Image, tear_px: int = 10, seed: int = 11,
     return out
 
 
+SHAPES = ("circle", "hex", "octagon", "wafer", "arch", "pill", "diamond", "torn", "rect")
+
+
+def _shape_polygon(w: int, h: int, shape: str, pad: int = 0, expand: float = 0.0,
+                   seed: int = 11) -> list[tuple[float, float]] | None:
+    """Return polygon vertices for angular/scalloped/torn shapes; None for ellipse/arch/pill/rect."""
+    cx, cy = pad + w / 2.0, pad + h / 2.0
+    rx, ry = w / 2.0 + expand, h / 2.0 + expand
+    if shape == "hex":
+        return [(cx + rx * math.cos(math.radians(60 * k - 30)),
+                 cy + ry * math.sin(math.radians(60 * k - 30))) for k in range(6)]
+    if shape == "octagon":
+        ch = min(rx, ry) * 0.36
+        return [
+            (cx - rx + ch, cy - ry), (cx + rx - ch, cy - ry),
+            (cx + rx, cy - ry + ch), (cx + rx, cy + ry - ch),
+            (cx + rx - ch, cy + ry), (cx - rx + ch, cy + ry),
+            (cx - rx, cy + ry - ch), (cx - rx, cy - ry + ch),
+        ]
+    if shape == "diamond":
+        return [(cx, cy - ry), (cx + rx, cy), (cx, cy + ry), (cx - rx, cy)]
+    if shape == "wafer":
+        # Scalloped postage-stamp / wafer edge (classic editorial portrait & sticker cutout!)
+        n_x = max(8, int(w // 38))
+        n_y = max(6, int(h // 38))
+        pts: list[tuple[float, float]] = []
+        amp = max(4.0, min(w, h) * 0.022)
+        for i in range(n_x * 4 + 1):
+            u = i / (n_x * 4)
+            pts.append((pad - expand + (w + 2 * expand) * u,
+                        pad - expand + abs(math.sin(u * n_x * math.pi)) * amp - amp * 0.3))
+        for i in range(1, n_y * 4 + 1):
+            u = i / (n_y * 4)
+            pts.append((pad + w + expand - abs(math.sin(u * n_y * math.pi)) * amp + amp * 0.3,
+                        pad - expand + (h + 2 * expand) * u))
+        for i in range(1, n_x * 4 + 1):
+            u = 1.0 - i / (n_x * 4)
+            pts.append((pad - expand + (w + 2 * expand) * u,
+                        pad + h + expand - abs(math.sin(u * n_x * math.pi)) * amp + amp * 0.3))
+        for i in range(1, n_y * 4):
+            u = 1.0 - i / (n_y * 4)
+            pts.append((pad - expand + abs(math.sin(u * n_y * math.pi)) * amp - amp * 0.3,
+                        pad - expand + (h + 2 * expand) * u))
+        return pts
+    if shape == "torn":
+        top_e = _jagged_edge(w, max(6.0, min(w, h) * 0.026), seed)
+        bot_e = _jagged_edge(w, max(6.0, min(w, h) * 0.026), seed + 1)
+        lft_e = _jagged_edge(h, max(5.0, min(w, h) * 0.022), seed + 2)
+        rgt_e = _jagged_edge(h, max(5.0, min(w, h) * 0.022), seed + 3)
+        pts = []
+        step = max(4, w // 90)
+        for x in range(0, w, step):
+            pts.append((pad + x, pad - expand + top_e[x]))
+        pts.append((pad + w + expand, pad - expand + top_e[-1]))
+        step_y = max(4, h // 60)
+        for y in range(0, h, step_y):
+            pts.append((pad + w + expand + rgt_e[y], pad + y))
+        pts.append((pad + w + expand, pad + h + expand + bot_e[-1]))
+        for x in range(w - 1, -1, -step):
+            pts.append((pad + x, pad + h + expand + bot_e[x]))
+        pts.append((pad - expand, pad + h + expand + bot_e[0]))
+        for y in range(h - 1, -1, -step_y):
+            pts.append((pad - expand + lft_e[y], pad + y))
+        return pts
+    return None
+
+
+def _draw_shape_mask(cw: int, ch: int, w: int, h: int, pad: int, shape: str,
+                     expand: float = 0.0, seed: int = 11) -> Image.Image:
+    m = Image.new("L", (cw, ch), 0)
+    md = ImageDraw.Draw(m)
+    poly = _shape_polygon(w, h, shape, pad=pad, expand=expand, seed=seed)
+    if poly is not None:
+        md.polygon(poly, fill=255)
+        return m
+    x1, y1 = pad - expand, pad - expand
+    x2, y2 = pad + w + expand, pad + h + expand
+    if shape == "circle":
+        md.ellipse([x1, y1, x2, y2], fill=255)
+    elif shape == "arch":
+        rad = (x2 - x1) / 2.0
+        md.ellipse([x1, y1, x2, y1 + rad * 2], fill=255)
+        md.rectangle([x1, y1 + rad, x2, y2], fill=255)
+    elif shape == "pill":
+        md.rounded_rectangle([x1, y1, x2, y2], radius=min(x2 - x1, y2 - y1) / 2.0, fill=255)
+    else:
+        md.rectangle([x1, y1, x2, y2], fill=255)
+    return m
+
+
+def shaped_clipping(img: Image.Image, shape: str = "wafer", rim_px: int = 6,
+                    rim_color: tuple[int, int, int] = PALETTE["paper_hi"],
+                    shadow: bool = True, seed: int = 11) -> Image.Image:
+    """Wrap any image in a circle, hex, octagon, wafer, arch, pill, diamond, torn, or rect cutout.
+
+    Automatically preserves real alpha cutouts (e.g. transparent portrait/logo PNGs)!
+    """
+    src = img.convert("RGBA")
+    w, h = src.size
+    shape = (shape or "rect").lower()
+    if shape not in SHAPES:
+        shape = "rect"
+    # Preserve real transparent portrait/logo silhouettes if present
+    extrema = src.split()[-1].getextrema()
+    has_real_alpha = extrema is not None and extrema[0] < 240
+    if has_real_alpha and shape in ("auto", "cutout"):
+        return make_stroke_echo(src, stroke_px=max(4, rim_px), stroke_color=rim_color)
+
+    pad = rim_px + (20 if shadow else 8) + (14 if shape in ("torn", "wafer") else 2)
+    cw, ch = w + pad * 2, h + pad * 2
+    # Render mask at 1x cleanly (smooth anti-aliased edge via slight blur threshold? fast crisp draw)
+    outer_m = _draw_shape_mask(cw, ch, w, h, pad, shape, expand=rim_px, seed=seed)
+    inner_m = _draw_shape_mask(cw, ch, w, h, pad, shape, expand=-0.5, seed=seed)
+
+    out = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+    if shadow:
+        sh = Image.new("RGBA", (cw, ch), (6, 8, 12, 130))
+        out.paste(sh, (7, 11), outer_m.filter(ImageFilter.GaussianBlur(9)))
+    rim_layer = Image.new("RGBA", (cw, ch), (*rim_color, 255))
+    out.paste(rim_layer, (0, 0), outer_m)
+    src_layer = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+    src_layer.paste(src, (pad, pad))
+    if has_real_alpha:
+        eff_m = Image.fromarray(np.minimum(np.asarray(inner_m), np.asarray(src_layer.split()[-1])))
+        out.paste(src_layer, (0, 0), eff_m)
+    else:
+        out.paste(src_layer, (0, 0), inner_m)
+    return out
+
+
 def draw_editorial_frame(d: ImageDraw.ImageDraw, w: int, h: int, s: float,
                          is_dark: bool = True, accent: tuple[int, int, int] | None = None):
     """Subtle poster hairline border & corner registration marks."""
@@ -891,7 +1021,7 @@ class Renderer:
             cur_x += tw + space
         return np.asarray(Image.alpha_composite(img, ov).convert("RGB"), dtype=np.uint8)
 
-    # --- Scene 1: title_echo (V1 0:02, V2 0:04.5) ---
+    # --- Scene 1: title_echo (V1 0:02, V2 0:04.5) — shaped echoes + unobstructed title ON TOP ---
     def scene_title_echo(self, sc, t, p, dur, accent):
         img = Image.new("RGBA", (self.w, self.h), (*PALETTE["dark"], 255))
         d = ImageDraw.Draw(img)
@@ -900,15 +1030,62 @@ class Renderer:
         d.line([(pad, pad), (pad + int(36 * self.s), pad)], fill=(65, 72, 84, 255), width=2)
         d.line([(pad, pad), (pad, pad + int(36 * self.s))], fill=(65, 72, 84, 255), width=2)
 
-        # Left display title with masked baseline rise stagger
+        # Right stacked stroke-echo shaped cutout (drawn FIRST so title is NEVER buried!)
+        shape = sc.get("shape", "arch")
+        hw = int(self.w * (0.31 if not self.is_vertical else 0.64))
+        hh = int(self.h * (0.58 if not self.is_vertical else 0.38))
+        if shape in ("circle", "hex", "diamond", "octagon"):
+            side = min(hw, hh)
+            hw, hh = side, side
+        stroke_col = resolve_accent(sc.get("stroke", "white")) if sc.get("stroke") else PALETTE["white"]
+        rim = max(5, int(9 * self.s))
+        card = self._cached(("echo_sh", sc.get("image"), hw, hh, shape, stroke_col),
+                            lambda: shaped_clipping(
+                                self.assets.fit(sc.get("image"), hw, hh, "cover", accent),
+                                shape=shape, rim_px=rim, rim_color=stroke_col, shadow=True, seed=13))
+
+        def _build_echo(alpha_scale: float):
+            ec = shaped_clipping(
+                ImageOps.grayscale(self.assets.fit(sc.get("image"), hw, hh, "cover", accent)).convert("RGBA"),
+                shape=shape, rim_px=rim, rim_color=(245, 245, 245), shadow=False, seed=13,
+            )
+            ec.putalpha(ec.split()[-1].point(lambda a, s=alpha_scale: int(a * s)))
+            return ec
+
+        echo_near = self._cached(("echo_sh_1", sc.get("image"), hw, hh, shape), lambda: _build_echo(0.55))
+        echo_far = self._cached(("echo_sh_2", sc.get("image"), hw, hh, shape), lambda: _build_echo(0.32))
+
+        # Anchor cleanly in right half so echoes never intrude behind the headline!
+        anchor_x = int(self.w * (0.60 if not self.is_vertical else 0.18))
+        anchor_y = int(self.h * (0.16 if not self.is_vertical else 0.40))
+        slide = ease_out_expo(min(1.0, t / 0.65))
+        drift = int(p * 14 * self.s)
+        for k in range(3, 0, -1):
+            ox = anchor_x - int(k * 36 * self.s * slide) - drift // (k + 1)
+            oy = anchor_y + int(k * 8 * self.s * slide)
+            img.alpha_composite(echo_near if k == 1 else echo_far, (ox, oy))
+        img.alpha_composite(card, (anchor_x - drift, anchor_y))
+
+        # Red/accent target lock-on marquee on foreground cutout
+        if t > 0.25 and shape in ("rect", "arch", "wafer", "torn"):
+            lp = ease_out_cubic((t - 0.25) / 0.35)
+            pad_c = (card.width - hw) // 2
+            bx1 = anchor_x - drift + pad_c + int(hw * 0.20)
+            by1 = anchor_y + pad_c + int(hh * 0.18)
+            bx2 = bx1 + int(hw * 0.60 * lp)
+            by2 = by1 + int(hh * 0.52 * lp)
+            draw_marquee_box(d, (bx1, by1, bx2, by2), color=PALETTE["red"], width=max(2, int(3 * self.s)),
+                             handle=int(5 * self.s), corner_tag=PALETTE["red"])
+
+        # Left display title drawn LAST (ALWAYS 100% visible on top!)
         title = sc.get("title", "DEMO")
         sub = sc.get("subtitle", "")
-        f_big = get_font("display", int(132 * self.s))
+        f_big = get_font("display", int(126 * self.s))
         f_sub = get_font("mono", int(26 * self.s))
         left_x = int(self.w * 0.075)
-        lines = wrap_text(d, title, f_big, int(self.w * (0.44 if not self.is_vertical else 0.84)))
-        ty = int(self.h * (0.28 if not self.is_vertical else 0.14))
-        line_h = int(130 * self.s)
+        lines = wrap_text(d, title, f_big, int(self.w * (0.42 if not self.is_vertical else 0.84)))
+        ty = int(self.h * (0.29 if not self.is_vertical else 0.13))
+        line_h = int(126 * self.s)
         draw_masked_lines(img, lines, left_x, ty, line_h, f_big, PALETTE["white"],
                           t=t, start=0.04, stagger=0.08, dur=0.48, max_lines=3)
         if sub:
@@ -918,85 +1095,55 @@ class Renderer:
                 sub_off = int((1.0 - sp) * 24 * self.s)
                 d.rectangle([left_x, sy + int(4 * self.s) + sub_off, left_x + int(34 * self.s), sy + int(26 * self.s) + sub_off], fill=accent)
                 d.text((left_x + int(48 * self.s), sy - int(2 * self.s) + sub_off), sub.upper(), font=f_sub, fill=PALETTE["muted"])
-
-        # Right stacked stroke-echo cutout card (signature V1 0:02!)
-        hw = int(self.w * (0.36 if not self.is_vertical else 0.72))
-        hh = int(self.h * (0.64 if not self.is_vertical else 0.42))
-        stroke_col = resolve_accent(sc.get("stroke", "white")) if sc.get("stroke") else PALETTE["white"]
-        card = self._cached(("echo", sc.get("image"), hw, hh, stroke_col),
-                            lambda: make_stroke_echo(
-                                self.assets.fit(sc.get("image"), hw, hh, "cover", accent),
-                                stroke_px=max(5, int(10 * self.s)), stroke_color=stroke_col))
-        def _build_echo(alpha_scale: float):
-            ec = make_stroke_echo(
-                ImageOps.grayscale(self.assets.fit(sc.get("image"), hw, hh, "cover", accent)).convert("RGBA"),
-                stroke_px=max(5, int(10 * self.s)), stroke_color=(245, 245, 245),
-            )
-            ec.putalpha(ec.split()[-1].point(lambda a, s=alpha_scale: int(a * s)))
-            return ec
-
-        echo_near = self._cached(("echo_blk_1", sc.get("image"), hw, hh), lambda: _build_echo(0.55))
-        echo_far = self._cached(("echo_blk_2", sc.get("image"), hw, hh), lambda: _build_echo(0.35))
-
-        cx = int(self.w * (0.54 if not self.is_vertical else 0.14))
-        cy = int(self.h * (0.14 if not self.is_vertical else 0.38))
-        slide = ease_out_expo(min(1.0, t / 0.65))
-        drift = int(p * 18 * self.s)
-        for k in range(3, 0, -1):
-            ox = cx - int(k * 48 * self.s * slide) - drift // (k + 1)
-            oy = cy + int(k * 10 * self.s * slide)
-            img.alpha_composite(echo_near if k == 1 else echo_far, (ox, oy))
-        img.alpha_composite(card, (cx - drift, cy))
-
-        # Red/accent target lock-on marquee on foreground card
-        if t > 0.25:
-            lp = ease_out_cubic((t - 0.25) / 0.35)
-            bx1 = cx - drift + int(hw * 0.24)
-            by1 = cy + int(hh * 0.18)
-            bx2 = bx1 + int(hw * 0.56 * lp)
-            by2 = by1 + int(hh * 0.52 * lp)
-            draw_marquee_box(d, (bx1, by1, bx2, by2), color=PALETTE["red"], width=max(2, int(3 * self.s)),
-                             handle=int(5 * self.s), corner_tag=PALETTE["red"])
         return self._finish(img, add_vig=True)
 
-    # --- Scene 2: halftone_dossier (V1 0:10, V2 0:13.5) ---
+    # --- Scene 2: halftone_dossier (V1 0:10, V2 0:13.5) — full header visible + shaped cutout ---
     def scene_halftone_dossier(self, sc, t, p, dur, accent):
         img = Image.new("RGBA", (self.w, self.h), (*PALETTE["dark"], 255))
         d = ImageDraw.Draw(img)
-        hdr = (sc.get("title") or "CLASSIFIED").upper()
-        f_hdr = get_font("gothic", int(134 * self.s))
-        # Subtle giant red/accent gothic banner seated safely inside top registration zone
-        hp = ease_out_expo(clamp(t / 0.55))
-        hx = int(self.w * 0.065 + (1.0 - hp) * -36 * self.s + p * 18 * self.s)
-        d.text((hx, int(self.h * 0.088)), hdr[:14], font=f_hdr, fill=accent)
 
-        # Crisp dossier body lines with staggered masked rise transfer
-        body = sc.get("subtitle") or "Internal engineering breakdown — key architecture, constraints, and real-world evidence."
-        f_body = get_font("body", int(33 * self.s))
-        lines = wrap_text(d, body, f_body, int(self.w * 0.37))
-        draw_masked_lines(img, lines, int(self.w * 0.068), int(self.h * 0.34), int(48 * self.s),
-                          f_body, (234, 236, 240), t=t, start=0.14, stagger=0.065, dur=0.40, max_lines=6)
-
-        # Halftone cutout on right/center mounted on a torn-paper backing card with caption safe margin!
-        pw = int(self.w * (0.44 if not self.is_vertical else 0.76))
-        ph = int(self.h * (0.64 if not self.is_vertical else 0.44))
+        # Halftone shaped cutout positioned cleanly BELOW top headline band (zero buried letters!)
+        shape = sc.get("shape", "hex")
+        pw = int(self.w * (0.40 if not self.is_vertical else 0.72))
+        ph = int(self.h * (0.50 if not self.is_vertical else 0.36))
+        if shape in ("circle", "hex", "diamond", "octagon"):
+            side = min(pw, ph)
+            pw, ph = side, side
         ht = self._cached(("ht", sc.get("image"), pw, ph),
                           lambda: halftone_bw(self.assets.fit(sc.get("image"), pw, ph, "cover", accent),
                                               dot=max(5, int(7 * self.s))))
-        ht_torn = self._cached(("ht_torn", sc.get("image"), pw, ph),
-                               lambda: torn_paper_card(ht, tear_px=max(6, int(11 * self.s)), seed=23, rim_px=max(4, int(7 * self.s))))
+        ht_cut = self._cached(("ht_sh", sc.get("image"), pw, ph, shape),
+                              lambda: shaped_clipping(ht, shape=shape, rim_px=max(5, int(8 * self.s)),
+                                                      rim_color=PALETTE["paper_hi"], shadow=True, seed=23))
         z = 1.0 + 0.04 * p
-        tw, th = ht_torn.size
+        tw, th = ht_cut.size
         zw, zh = int(tw * z), int(th * z)
-        ht_z = ht_torn.resize((zw, zh), Image.Resampling.BILINEAR)
-        anchor_x = int(self.w * (0.485 if not self.is_vertical else 0.12))
-        anchor_y = int(self.h * (0.145 if not self.is_vertical else 0.34))
-        px = anchor_x - (zw - pw) // 2
-        py = anchor_y - (zh - ph) // 2
-        img.alpha_composite(ht_z, (px, py))
-        d = ImageDraw.Draw(img)
-        draw_marquee_box(d, (anchor_x + 8, anchor_y + 8, anchor_x + pw - 8, anchor_y + ph - 8),
-                         color=(235, 235, 235), width=2, handle=int(6 * self.s))
+        ht_z = ht_cut.resize((zw, zh), Image.Resampling.BILINEAR)
+        anchor_cx = int(self.w * (0.71 if not self.is_vertical else 0.50))
+        anchor_cy = int(self.h * (0.53 if not self.is_vertical else 0.60))
+        img.alpha_composite(ht_z, (anchor_cx - zw // 2, anchor_cy - zh // 2))
+
+        # Crisp dossier body lines in left column with generous breathing room
+        body = sc.get("subtitle") or "Internal engineering breakdown — key architecture, constraints, and real-world evidence."
+        f_body = get_font("body", int(33 * self.s))
+        lines = wrap_text(d, body, f_body, int(self.w * 0.42))
+        draw_masked_lines(img, lines, int(self.w * 0.072), int(self.h * 0.35), int(48 * self.s),
+                          f_body, (236, 238, 242), t=t, start=0.14, stagger=0.065, dur=0.40, max_lines=6)
+
+        # Full gothic headline drawn LAST across dedicated top band (auto-fit width, 100% readable!)
+        hdr = (sc.get("title") or "CLASSIFIED").upper()[:18]
+        hdr_px = int(124 * self.s)
+        f_hdr = get_font("gothic", hdr_px)
+        max_hw = int(self.w * 0.85)
+        tw_h = d.textlength(hdr, font=f_hdr)
+        if tw_h > max_hw and tw_h > 0:
+            f_hdr = get_font("gothic", max(42, int(hdr_px * max_hw / tw_h)))
+        hp = ease_out_expo(clamp(t / 0.50))
+        hx = int(self.w * 0.072 + (1.0 - hp) * -32 * self.s)
+        d.text((hx, int(self.h * 0.075)), hdr, font=f_hdr, fill=accent)
+        # Subtle divider rule separating headline zone from cutout zone
+        d.line([(int(self.w * 0.072), int(self.h * 0.255)), (int(self.w * 0.928), int(self.h * 0.255))],
+               fill=(*accent[:3], 140), width=2)
         return self._finish(img, add_vig=True)
 
     # --- Scene 3: article_highlight (V1 0:16, 1:02, V2 0:02.3) ---
@@ -1061,17 +1208,21 @@ class Renderer:
             d = ImageDraw.Draw(img)
             d.rectangle([margin_x, img_y, margin_x + img_w, img_y + img_h], outline=PALETTE["ink"], width=3)
         else:
-            tear_m = self._cached(
-                ("ah_torn_mask", img_w, img_h),
-                lambda: torn_paper_card(Image.new("RGB", (img_w, img_h), (255, 255, 255)),
-                                        tear_px=max(6, int(10 * self.s)), seed=31, rim_px=max(4, int(6 * self.s))),
+            clip_shape = sc.get("shape", "torn")
+            rim_m = self._cached(
+                ("ah_shape_mask", clip_shape, img_w, img_h),
+                lambda: shaped_clipping(Image.new("RGB", (img_w, img_h), (255, 255, 255)),
+                                        shape=clip_shape, rim_px=max(4, int(6 * self.s)),
+                                        rim_color=PALETTE["paper_hi"], shadow=True, seed=31),
             )
-            # Fast compose using cached torn silhouette & shadow!
-            pad = (tear_m.width - img_w) // 2
+            inner_m = self._cached(
+                ("ah_inner_mask", clip_shape, img_w, img_h),
+                lambda: _draw_shape_mask(img_w, img_h, img_w, img_h, 0, clip_shape, expand=-0.5, seed=31),
+            )
+            pad = (rim_m.width - img_w) // 2
             rgba = img.convert("RGBA")
-            ox, oy = margin_x - pad, img_y - pad
-            rgba.alpha_composite(tear_m, (ox, oy))
-            rgba.paste(cropped, (margin_x, img_y))
+            rgba.alpha_composite(rim_m, (margin_x - pad, img_y - pad))
+            rgba.paste(cropped, (margin_x, img_y), inner_m)
             img = rgba.convert("RGB")
             d = ImageDraw.Draw(img)
 
@@ -1198,59 +1349,85 @@ class Renderer:
         slot_w = span_w // n
         box_w = min(int(430 * self.s), int(slot_w * 0.82))
         box_h = int(340 * self.s)
-        cy = int(self.h * 0.48)
+        cy = int(self.h * 0.45)
+        cy_arrow = cy - int(22 * self.s)
 
         f_lbl = get_font("body", int(36 * self.s))
         f_sub = get_font("regular", int(24 * self.s))
 
-        # Stagger progressive reveals across first 70% of scene (Gear B comprehension!)
+        # Stagger progressive reveals with editorial cutout shapes (circle, hex, wafer, arch, diamond — exact V1 0:22 nod!)
+        default_shapes = ["circle", "hex", "wafer", "arch", "diamond"]
         step_dur = max(0.35, (dur * 0.68) / n)
-        centers = []
+        rgba = img.convert("RGBA")
+        # Pass 1: draw connector arrows FIRST so they tuck cleanly behind every shaped cutout!
+        centers = [(margin_x + slot_w * i + slot_w // 2, cy) for i in range(n)]
+        node_specs = []
         for i, nd in enumerate(nodes):
-            cx = margin_x + slot_w * i + slot_w // 2
-            centers.append((cx, cy))
+            nd_shape = nd.get("shape") or sc.get("shape") or default_shapes[i % len(default_shapes)]
+            side = int(min(box_w, box_h) * 0.90)
+            nw = side if nd_shape in ("circle", "hex", "diamond", "octagon") else int(box_w * 0.86)
+            nh = side if nd_shape in ("circle", "hex", "diamond", "octagon") else int(box_h * 0.82)
+            node_specs.append((nd_shape, nw, nh))
+            if i > 0:
+                appear = ease_out_back(min(1.0, max(0.0, (t - i * step_dur) / 0.40)), 1.3)
+                if appear > 0.02:
+                    ap = ease_out_cubic(min(1.0, max(0.0, (t - i * step_dur + 0.18) / 0.30)))
+                    px = centers[i - 1][0]
+                    ex = centers[i][0] - nw // 2 - int(14 * self.s)
+                    cur_ex = int(px + (ex - px) * ap)
+                    line_col = accent if i == n - 1 else fg
+                    dr = ImageDraw.Draw(rgba)
+                    dr.line([(px, cy_arrow), (cur_ex, cy_arrow)], fill=line_col, width=max(3, int(4 * self.s)))
+                    if ap > 0.85:
+                        ah = int(12 * self.s)
+                        dr.polygon([(cur_ex, cy_arrow), (cur_ex - ah, cy_arrow - ah // 2 - 2), (cur_ex - ah, cy_arrow + ah // 2 + 2)],
+                                   fill=line_col)
+
+        # Pass 2: draw shaped cutout nodes cleanly ON TOP of the arrows!
+        for i, nd in enumerate(nodes):
+            cx, _ = centers[i]
             appear = ease_out_back(min(1.0, max(0.0, (t - i * step_dur) / 0.40)), 1.3)
             if appear <= 0.02:
                 continue
-
-            # Draw elbow arrow from previous node
-            if i > 0:
-                ap = ease_out_cubic(min(1.0, max(0.0, (t - i * step_dur + 0.18) / 0.30)))
-                px = centers[i - 1][0] + box_w // 2 + int(8 * self.s)
-                ex = cx - box_w // 2 - int(8 * self.s)
-                cur_ex = int(px + (ex - px) * ap)
-                line_col = accent if i == n - 1 else fg
-                d.line([(px, cy), (cur_ex, cy)], fill=line_col, width=max(3, int(4 * self.s)))
-                if ap > 0.85:
-                    ah = int(12 * self.s)
-                    d.polygon([(cur_ex, cy), (cur_ex - ah, cy - ah // 2 - 2), (cur_ex - ah, cy + ah // 2 + 2)],
-                              fill=line_col)
-
-            bw = int(box_w * (0.7 + 0.3 * min(1.0, appear)))
-            bh = int(box_h * (0.7 + 0.3 * min(1.0, appear)))
-            x1, y1, x2, y2 = cx - bw // 2, cy - bh // 2, cx + bw // 2, cy + bh // 2
+            nd_shape, nw, nh = node_specs[i]
+            scale_a = 0.72 + 0.28 * min(1.0, appear)
             border = accent if i == n - 1 else fg
-            d.rounded_rectangle([x1, y1, x2, y2], radius=int(12 * self.s), fill=card_bg,
-                                outline=border, width=max(2, int(3 * self.s)))
-
             img_name = nd.get("image")
             if img_name:
-                pad = int(14 * self.s)
-                thumb = self.assets.fit(img_name, bw - pad * 2, bh - int(68 * self.s), "cover", accent).convert("RGB")
-                img.paste(thumb, (x1 + pad, y1 + pad))
-                d = ImageDraw.Draw(img)
-                draw_text_centered(d, cx, y2 - int(34 * self.s), nd.get("label", f"Step {i+1}"), f_lbl, fg)
+                cut = self._cached(
+                    ("df_node", img_name, nw, nh, nd_shape, border),
+                    lambda n_=img_name, w_=nw, h_=nh, sh_=nd_shape, b_=border: shaped_clipping(
+                        self.assets.fit(n_, w_, h_, "cover", accent),
+                        shape=sh_, rim_px=max(4, int(6 * self.s)), rim_color=b_, shadow=True, seed=40 + i,
+                    ),
+                )
             else:
-                # Minimal geometric index badge
-                f_idx = get_font("mono", int(52 * self.s))
-                draw_text_centered(d, cx, cy - int(40 * self.s), f"0{i+1}", f_idx, accent)
-                draw_text_centered(d, cx, cy + int(32 * self.s), nd.get("label", f"Step {i+1}"), f_lbl, fg)
-                if nd.get("sub"):
-                    draw_text_centered(d, cx, cy + int(76 * self.s), nd["sub"][:24], f_sub, sub_fg)
+                def _build_badge(idx_=i, lbl_=nd.get("label", f"Step {i+1}"), w_=nw, h_=nh, sh_=nd_shape, b_=border):
+                    base = Image.new("RGBA", (w_, h_), (*card_bg, 255))
+                    bd = ImageDraw.Draw(base)
+                    f_idx = get_font("mono", int(58 * self.s))
+                    draw_text_centered(bd, w_ // 2, h_ // 2 - int(18 * self.s), f"0{idx_+1}", f_idx, accent)
+                    if nd.get("sub"):
+                        draw_text_centered(bd, w_ // 2, h_ // 2 + int(42 * self.s), nd["sub"][:20], f_sub, sub_fg)
+                    return shaped_clipping(base, shape=sh_, rim_px=max(4, int(6 * self.s)), rim_color=b_, shadow=True, seed=40 + idx_)
+                cut = self._cached(("df_badge", i, nd.get("label"), nw, nh, nd_shape, border, is_dark), _build_badge)
+
+            cw_s, ch_s = max(8, int(cut.width * scale_a)), max(8, int(cut.height * scale_a))
+            cut_s = cut.resize((cw_s, ch_s), Image.Resampling.BILINEAR)
+            rgba.alpha_composite(cut_s, (cx - cw_s // 2, cy - ch_s // 2 - int(22 * self.s)))
+
+            # Crisp label cleanly BELOW the shaped node (never obscured!)
+            dr = ImageDraw.Draw(rgba)
+            draw_text_centered(dr, cx, cy + nh // 2 + int(16 * self.s), nd.get("label", f"Step {i+1}"), f_lbl, fg)
+            if img_name and nd.get("sub"):
+                draw_text_centered(dr, cx, cy + nh // 2 + int(52 * self.s), nd["sub"][:24], f_sub, sub_fg)
+
+        img = rgba.convert("RGB")
+        d = ImageDraw.Draw(img)
 
         if sc.get("subtitle"):
-            draw_text_centered(d, self.w // 2, int(self.h * 0.745), sc["subtitle"],
-                               get_font("body", int(32 * self.s)), sub_fg)
+            draw_text_centered(d, self.w // 2, int(self.h * 0.765), sc["subtitle"],
+                               get_font("body", int(30 * self.s)), sub_fg)
         return self._finish(img, add_vig=is_dark, grain=True)
 
     # --- Scene 7: diagram_rays (Veritasium A_5xGnBny0k physics/geometry schematic!) ---
