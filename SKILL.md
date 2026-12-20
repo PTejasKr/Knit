@@ -71,6 +71,7 @@ No React/Remotion/AE boilerplate needed.
 
 ## Available Options
 
+- **Audio & Vibe (`references/audio_vibe_guide.md`):** `"vibe"` (`auto`, `curiosity`, `investigative`, `hype`, `calm`) modulates per-beat `edge-tts` rate/pitch/pauses (Hook lift, Tension depth, Diagram processing gap). Optional `"audio_ref"` matches a reference clip's arousal/brightness/BPM; optional `"music_track"` loops, vibe-EQs, and sidechain-ducks any track under voiceover.
 - **Font pairings (`"font_pair"`):** `swiss` (default: Space Grotesk + Anton + Inter + JetBrains Mono + UnifrakturMaguntia), `editorial` (Playfair Display + Bebas Neue + Inter + Space Mono), `brutalist` (Syne + Anton + Inter + Space Mono) — bundled as SIL-OFL `.ttf` in `fonts/`.
 - **Accents:** `green` (`#76B900`), `red` (`#CC222A`), `amber` (`#F5A623`), `yellow` (`#FFE030`), `cyan` (`#29B6F6`), or `#RRGGBB`.
 - **Transitions:** `split_invert` (signature 50/50 luma-invert wipe), `torn_wipe` (ripped paper sheet edge reveal), `push_left` / `push_up` (paired depth slide), `zoom_blur` (smooth camera punch crossfade), `glitch_invert` (negative + slice shift + RGB split), `ink_splatter` (expanding organic blot), `stretch_cut`, `whip_left`, `whip_right`, `flash_white`, `fade`, `cut`.

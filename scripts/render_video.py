@@ -31,6 +31,9 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import audio_vibe as av
+
 # ---------------------------------------------------------------------------
 # Color system & bundled SIL-OFL poster font pairings
 # ---------------------------------------------------------------------------
@@ -722,13 +725,13 @@ def draw_text_centered(d: ImageDraw.ImageDraw, cx: int, cy: int, text: str,
 # ---------------------------------------------------------------------------
 # TTS & Word Timing (edge-tts with graceful fallback)
 # ---------------------------------------------------------------------------
-async def _synth_edge(text: str, out_mp3: Path, voice: str, rate: str) -> list[dict[str, Any]]:
+async def _synth_edge(text: str, out_mp3: Path, voice: str, rate: str, pitch: str = "+0Hz") -> list[dict[str, Any]]:
     import edge_tts
     # edge-tts 7+ defaults to SentenceBoundary; explicitly request WordBoundary for true neural sync!
     try:
-        comm = edge_tts.Communicate(text=text, voice=voice, rate=rate, boundary="WordBoundary")
+        comm = edge_tts.Communicate(text=text, voice=voice, rate=rate, pitch=pitch, boundary="WordBoundary")
     except TypeError:
-        comm = edge_tts.Communicate(text=text, voice=voice, rate=rate)
+        comm = edge_tts.Communicate(text=text, voice=voice, rate=rate, pitch=pitch)
     words: list[dict[str, Any]] = []
     with open(out_mp3, "wb") as f:
         async for chunk in comm.stream():
@@ -756,27 +759,62 @@ def probe_duration(path: Path) -> float:
 
 
 def synthesize_scene_audio(scenes: list[dict], work_dir: Path, voice: str, rate: str,
-                           use_tts: bool) -> list[dict]:
-    """Attach audio_path, word timings, and zero-dead-air duration to each scene."""
+                           use_tts: bool, vibe: str = "curiosity",
+                           ref_profile: dict[str, Any] | None = None,
+                           explicit_rate: bool = False) -> list[dict]:
+    """Attach audio_path, word timings, behavioral prosody, and frame-ready duration per scene."""
     audio_dir = work_dir / "tts"
     audio_dir.mkdir(parents=True, exist_ok=True)
+    base_rate = None
+    base_pitch = None
+    if ref_profile:
+        base_rate = ref_profile.get("suggested_rate")
+        base_pitch = ref_profile.get("suggested_pitch")
+    if explicit_rate:
+        try:
+            base_rate = int(str(rate).replace("%", "").replace("+", "").strip())
+        except Exception:
+            pass
+
     results = []
+    total_sc = len(scenes)
     for i, sc in enumerate(scenes):
         narr = (sc.get("narration") or "").strip()
         explicit_dur = sc.get("duration")
-        rec = {"audio": None, "words": [], "duration": float(explicit_dur or 3.5)}
+        s_rate, s_pitch, tail_pause = av.beat_prosody(vibe, sc, i, total_sc,
+                                                      base_rate=base_rate, base_pitch=base_pitch)
+        if sc.get("voice_rate"):
+            s_rate = sc["voice_rate"]
+        if sc.get("voice_pitch"):
+            s_pitch = sc["voice_pitch"]
+        rec = {"audio": None, "words": [], "duration": float(explicit_dur or 3.5),
+               "prosody": f"{s_rate} {s_pitch}"}
 
         if narr and use_tts:
             import hashlib
-            hkey = hashlib.md5(f"wb|{voice}|{rate}|{narr}".encode("utf-8")).hexdigest()[:10]
+            hkey = hashlib.md5(f"wb|{voice}|{s_rate}|{s_pitch}|{narr}".encode("utf-8")).hexdigest()[:10]
             mp3 = audio_dir / f"s{i:02d}_{hkey}.mp3"
             meta_json = audio_dir / f"s{i:02d}_{hkey}.json"
             try:
+                words = []
+                last_err = None
                 if mp3.exists() and meta_json.exists() and mp3.stat().st_size > 500:
                     words = json.loads(meta_json.read_text(encoding="utf-8"))
                 else:
-                    words = asyncio.run(_synth_edge(narr, mp3, voice=voice, rate=rate))
-                    meta_json.write_text(json.dumps(words), encoding="utf-8")
+                    import time
+                    for attempt in range(3):
+                        try:
+                            p_try = s_pitch if attempt < 2 else "+0Hz"
+                            words = asyncio.run(_synth_edge(narr, mp3, voice=voice, rate=s_rate, pitch=p_try))
+                            if mp3.exists() and mp3.stat().st_size > 500:
+                                meta_json.write_text(json.dumps(words), encoding="utf-8")
+                                break
+                        except Exception as ex:
+                            last_err = ex
+                            time.sleep(0.8 * (attempt + 1))
+                    else:
+                        if last_err:
+                            raise last_err
                 dur = probe_duration(mp3)
                 if dur > 0.2:
                     if not words:
@@ -787,13 +825,17 @@ def synthesize_scene_audio(scenes: list[dict], work_dir: Path, voice: str, rate:
                         meta_json.write_text(json.dumps(words), encoding="utf-8")
                     rec["audio"] = mp3
                     rec["words"] = words
-                    # Tighten slightly so narration drives pace with zero dead air
-                    rec["duration"] = max(float(explicit_dur or 0.0), dur + 0.18)
+                    # Behavioral pause tail (Zeigarnik / Cognitive Load breathing room!)
+                    rec["duration"] = max(float(explicit_dur or 0.0), dur + tail_pause)
                 else:
                     raise RuntimeError("Empty TTS output")
             except Exception as e:
                 print(f"  [tts fallback scene {i}] {e}", file=sys.stderr)
-                rec["duration"] = max(float(explicit_dur or 0.0), max(2.2, len(narr.split()) / 2.8))
+                est_dur = max(float(explicit_dur or 0.0), max(2.2, len(narr.split()) / 2.8))
+                toks = narr.split()
+                dt = est_dur / max(1, len(toks))
+                rec["duration"] = est_dur
+                rec["words"] = [{"word": w, "start": j * dt, "end": (j + 1) * dt} for j, w in enumerate(toks)]
         elif narr:
             # Estimate word timings evenly for silent/caption preview
             est_dur = max(float(explicit_dur or 0.0), max(2.2, len(narr.split()) / 2.7))
@@ -810,68 +852,15 @@ def synthesize_scene_audio(scenes: list[dict], work_dir: Path, voice: str, rate:
 # ---------------------------------------------------------------------------
 def build_audio_track(out_wav: Path, total_dur: float, scene_starts: list[float],
                       scene_meta: list[dict], tts_recs: list[dict],
-                      enable_sfx: bool = True, enable_bed: bool = True) -> None:
+                      enable_sfx: bool = True, enable_bed: bool = True,
+                      vibe: str = "curiosity", music_track: Path | None = None,
+                      ref_profile: dict[str, Any] | None = None) -> None:
     sr = 48000
     n = max(sr, int(total_dur * sr) + sr // 2)
-    mix = np.zeros(n, dtype=np.float32)
+    voice_bus = np.zeros(n, dtype=np.float32)
+    sfx_bus = np.zeros(n, dtype=np.float32)
 
-    # 1. Soft dark documentary pulse bed (ultra subtle, ducked under VO)
-    if enable_bed:
-        t = np.arange(n, dtype=np.float32) / sr
-        drone = 0.030 * np.sin(2 * np.pi * 55.0 * t) + 0.016 * np.sin(2 * np.pi * 82.41 * t)
-        pulse = 0.55 + 0.45 * np.sin(2 * np.pi * 0.65 * t)
-        # Gentle fade-in/out
-        env = np.minimum(1.0, t / 0.6) * np.minimum(1.0, np.maximum(0.0, (total_dur - t) / 0.9))
-        mix += drone * pulse * env
-
-    # 2. Transition SFX snapped exactly to cut frames
-    if enable_sfx:
-        rng = np.random.default_rng(42)
-
-        def add_wave(start_s: float, sig: np.ndarray, gain: float = 1.0):
-            i0 = int(max(0, start_s * sr))
-            i1 = min(n, i0 + len(sig))
-            if i1 > i0:
-                mix[i0:i1] += sig[: i1 - i0] * gain
-
-        for idx, (t0, sc) in enumerate(zip(scene_starts, scene_meta)):
-            if idx == 0:
-                # Subtle opening sub hit
-                lt = np.linspace(0, 0.35, int(0.35 * sr), endpoint=False)
-                add_wave(0.02, np.sin(2 * np.pi * (85 * np.exp(-lt * 6)) * lt) * np.exp(-lt * 8), 0.16)
-                continue
-            tr = sc.get("transition", "split_invert")
-            if tr in ("split_invert", "whip_left", "whip_right", "stretch_cut", "ink_splatter", "torn_wipe",
-                      "push_left", "push_up", "zoom_blur"):
-                dur = 0.24
-                lt = np.linspace(0, dur, int(dur * sr), endpoint=False)
-                noise = rng.normal(0, 1, len(lt)).astype(np.float32)
-                # Simple bandpass-like moving average smoothing (sharper rip for torn_wipe)
-                k = 6 if tr == "torn_wipe" else 18
-                smooth = np.convolve(noise, np.ones(k) / k, mode="same")
-                whoosh = smooth * np.sin(np.pi * lt / dur) ** 1.4
-                sub = np.sin(2 * np.pi * (110 * np.exp(-lt * 9)) * lt) * np.exp(-lt * 12)
-                add_wave(max(0.0, t0 - 0.10), whoosh, 0.22 if tr == "torn_wipe" else 0.26)
-                add_wave(t0, sub, 0.15)
-            elif tr == "glitch_invert":
-                dur = 0.14
-                lt = np.linspace(0, dur, int(dur * sr), endpoint=False)
-                chirp = np.sign(np.sin(2 * np.pi * (320 + 1800 * lt / dur) * lt)) * np.exp(-lt * 18)
-                add_wave(t0 - 0.02, chirp.astype(np.float32), 0.08)
-            elif tr == "flash_white":
-                dur = 0.10
-                lt = np.linspace(0, dur, int(dur * sr), endpoint=False)
-                tick = np.sin(2 * np.pi * 1200 * lt) * np.exp(-lt * 35)
-                add_wave(t0, tick.astype(np.float32), 0.10)
-
-            # Extra bass impact on stat_slam / tile_slam
-            if sc.get("type") in ("stat_slam", "tile_slam"):
-                dur = 0.42
-                lt = np.linspace(0, dur, int(dur * sr), endpoint=False)
-                boom = np.sin(2 * np.pi * (95 * np.exp(-lt * 7)) * lt) * np.exp(-lt * 7)
-                add_wave(t0 + 0.02, boom.astype(np.float32), 0.22)
-
-    # 3. Mix scene narration tracks cleanly
+    # 1. Narration bus (built first so music bed can dynamically sidechain-duck under voice!)
     for t0, rec in zip(scene_starts, tts_recs):
         ap = rec.get("audio")
         if not ap or not Path(ap).exists():
@@ -889,11 +878,67 @@ def build_audio_track(out_wav: Path, total_dur: float, scene_starts: list[float]
             i0 = int(t0 * sr)
             i1 = min(n, i0 + len(pcm))
             if i1 > i0:
-                mix[i0:i1] += pcm[: i1 - i0] * 0.96
+                voice_bus[i0:i1] += pcm[: i1 - i0] * 0.96
         except Exception:
             pass
 
-    # Soft limiter to avoid clipping
+    # 2. Vibe-adapted music track (remixed from user track) OR vibe-synthesized procedural bed
+    bed = np.zeros(n, dtype=np.float32)
+    if enable_bed:
+        remixed = av.load_remixed_track(music_track, n, sr, total_dur, vibe) if music_track else None
+        if remixed is not None:
+            bed = remixed
+            duck_db = av.VIBE_PROFILES.get(vibe, av.VIBE_PROFILES["curiosity"])["duck_db"]
+            bed = av.apply_sidechain_duck(bed, voice_bus, sr, duck_db=duck_db)
+        else:
+            bed = av.build_vibe_bed(n, sr, total_dur, vibe, ref_profile=ref_profile)
+            bed = av.apply_sidechain_duck(bed, voice_bus, sr, duck_db=-8.0)
+
+    # 3. Transition SFX snapped exactly to cut frames
+    if enable_sfx:
+        rng = np.random.default_rng(42)
+
+        def add_wave(start_s: float, sig: np.ndarray, gain: float = 1.0):
+            i0 = int(max(0, start_s * sr))
+            i1 = min(n, i0 + len(sig))
+            if i1 > i0:
+                sfx_bus[i0:i1] += sig[: i1 - i0] * gain
+
+        for idx, (t0, sc) in enumerate(zip(scene_starts, scene_meta)):
+            if idx == 0:
+                lt = np.linspace(0, 0.35, int(0.35 * sr), endpoint=False)
+                add_wave(0.02, np.sin(2 * np.pi * (85 * np.exp(-lt * 6)) * lt) * np.exp(-lt * 8), 0.16)
+                continue
+            tr = sc.get("transition", "split_invert")
+            if tr in ("split_invert", "whip_left", "whip_right", "stretch_cut", "ink_splatter", "torn_wipe",
+                      "push_left", "push_up", "zoom_blur"):
+                dur = 0.24
+                lt = np.linspace(0, dur, int(dur * sr), endpoint=False)
+                noise = rng.normal(0, 1, len(lt)).astype(np.float32)
+                k = 6 if tr == "torn_wipe" else 18
+                smooth = np.convolve(noise, np.ones(k) / k, mode="same")
+                whoosh = smooth * np.sin(np.pi * lt / dur) ** 1.4
+                sub = np.sin(2 * np.pi * (110 * np.exp(-lt * 9)) * lt) * np.exp(-lt * 12)
+                add_wave(max(0.0, t0 - 0.10), whoosh, 0.22 if tr == "torn_wipe" else 0.26)
+                add_wave(t0, sub, 0.15)
+            elif tr == "glitch_invert":
+                dur = 0.14
+                lt = np.linspace(0, dur, int(dur * sr), endpoint=False)
+                chirp = np.sign(np.sin(2 * np.pi * (320 + 1800 * lt / dur) * lt)) * np.exp(-lt * 18)
+                add_wave(t0 - 0.02, chirp.astype(np.float32), 0.08)
+            elif tr == "flash_white":
+                dur = 0.10
+                lt = np.linspace(0, dur, int(dur * sr), endpoint=False)
+                tick = np.sin(2 * np.pi * 1200 * lt) * np.exp(-lt * 35)
+                add_wave(t0, tick.astype(np.float32), 0.10)
+
+            if sc.get("type") in ("stat_slam", "tile_slam"):
+                dur = 0.42
+                lt = np.linspace(0, dur, int(dur * sr), endpoint=False)
+                boom = np.sin(2 * np.pi * (95 * np.exp(-lt * 7)) * lt) * np.exp(-lt * 7)
+                add_wave(t0 + 0.02, boom.astype(np.float32), 0.22)
+
+    mix = voice_bus + bed + sfx_bus
     peak = float(np.max(np.abs(mix))) if len(mix) else 1.0
     if peak > 0.95:
         mix = np.tanh(mix / peak * 1.15) * 0.92
@@ -1936,8 +1981,38 @@ def main() -> int:
     for wn in validate_storyboard(sb):
         print(f"  [warn] {wn}", file=sys.stderr)
 
+    # Resolve behavioral audio vibe + optional reference track analysis / music remix
+    ref_profile = None
+    ref_raw = sb.get("audio_ref")
+    if ref_raw:
+        ref_path = Path(ref_raw) if Path(ref_raw).is_absolute() else (base_dir / ref_raw).resolve()
+        try:
+            ref_profile = av.analyze_audio_vibe(ref_path)
+            print(f"Audio ref profile: vibe={ref_profile['vibe']} bpm={ref_profile['tempo_bpm']} "
+                  f"arousal={ref_profile['arousal']} brightness={ref_profile['brightness']}", flush=True)
+        except Exception as e:
+            print(f"  [warn] audio_ref skipped: {e}", file=sys.stderr)
+
+    vibe_cfg = str(sb.get("vibe", "auto")).lower()
+    if vibe_cfg == "auto" or vibe_cfg not in av.VIBE_PROFILES:
+        vibe = ref_profile["vibe"] if ref_profile else av.detect_storyboard_vibe(sb)
+    else:
+        vibe = vibe_cfg
+
+    music_raw = sb.get("music_track")
+    music_track = None
+    if music_raw:
+        mp = Path(music_raw) if Path(music_raw).is_absolute() else (base_dir / music_raw).resolve()
+        if mp.exists():
+            music_track = mp
+        else:
+            print(f"  [warn] music_track not found: {mp}", file=sys.stderr)
+
+    print(f"Vibe: {vibe} | Music: {music_track.name if music_track else 'procedural'}", flush=True)
     print(f"Synthesizing narration for {len(scenes)} scenes (tts={'on' if not args.no_tts else 'off'})...", flush=True)
-    tts_recs = synthesize_scene_audio(scenes, work_dir, voice, rate, use_tts=not args.no_tts)
+    tts_recs = synthesize_scene_audio(scenes, work_dir, voice, rate, use_tts=not args.no_tts,
+                                      vibe=vibe, ref_profile=ref_profile,
+                                      explicit_rate=("voice_rate" in sb))
 
     # Snap each scene duration to exact integer frame boundaries (zero cumulative A/V drift!)
     scene_starts: list[float] = []
@@ -1964,7 +2039,8 @@ def main() -> int:
     wav_path = work_dir / "mix.wav"
     print(f"Building audio track ({total_dur:.1f}s)...", flush=True)
     build_audio_track(wav_path, total_dur, scene_starts, scenes, tts_recs,
-                      enable_sfx=not args.no_sfx, enable_bed=enable_bed)
+                      enable_sfx=not args.no_sfx, enable_bed=enable_bed,
+                      vibe=vibe, music_track=music_track, ref_profile=ref_profile)
 
     # Pipe raw RGB24 frames straight to ffmpeg for speed and zero disk clutter
     cmd = [
