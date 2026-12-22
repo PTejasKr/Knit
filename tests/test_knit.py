@@ -404,6 +404,43 @@ class TestFontPairingAndImageGen(unittest.TestCase):
             bad = gi.evaluate_head_tail_qa(res[0]["path"], mismatch, aspect="16:9")
             self.assertEqual(bad["status"], "FAIL")
 
+    def test_color_science_and_english_subtitle_default(self):
+        import color_grade as cg
+        cat = rv.load_module("color_science")
+        self.assertGreaterEqual(len(cat.get("profiles") or {}), 6)
+        raw = np.full((64, 64, 3), 120, dtype=np.uint8)
+        raw[:16, :, :] = 15   # shadow band
+        raw[-16:, :, :] = 245 # highlight band
+        self.assertTrue(np.array_equal(cg.ColorGrader("neutral").apply(raw), raw))
+        graded = cg.ColorGrader("editorial_noir").apply(raw)
+        self.assertEqual(graded.shape, raw.shape)
+        self.assertEqual(graded.dtype, np.uint8)
+        # Cool split-tone shadows lift blue above red; highlight roll-off stays <= 255
+        self.assertGreater(int(graded[4, 4, 2]), int(graded[4, 4, 0]))
+        self.assertLessEqual(int(graded.max()), 255)
+
+        # Hindi narration with subtitle_en keeps English captions by default!
+        with tempfile.TemporaryDirectory() as td:
+            recs = rv.synthesize_scene_audio(
+                [{"type": "title_echo", "narration": "नमस्ते दुनिया यह डेमो है", "subtitle_en": "Hello world this is a demo."}],
+                Path(td), "en-US-AndrewMultilingualNeural", "+0%",
+                use_tts=False, narration_lang="hi", subtitle_lang="en",
+            )
+            self.assertEqual(recs[0]["subtitle_lang"], "en")
+            shown = " ".join(w["word"] for w in recs[0]["words"])
+            self.assertEqual(shown, "Hello world this is a demo.")
+
+        # Preflight warnings: non-English narration missing subtitle_en + weak intro hook
+        errs, warns = rv.validate_storyboard({
+            "scenes": [
+                {"type": "title_echo", "narration": "Hi everyone today I will show my app."},
+                {"type": "stat_slam", "value": "1", "narration": "यह हिंदी नैरेशन है।"},
+            ]
+        }, strict=True)
+        self.assertEqual(errs, [])
+        self.assertTrue(any("weak intro hook" in w for w in warns), warns)
+        self.assertTrue(any("subtitle_en" in w for w in warns), warns)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,6 @@
 # Knit
 
-A fast, low-token, deterministic **30 fps** demo & explainer video generator skill for **Claude Code**, **Hermes**, **Codex**, and any Agent Skills CLI.
+An **assistive, low-token, deterministic 30 fps demo & explainer video tool** built for **developers and early-stage students** — compatible with **Claude Code**, **Hermes**, **Codex**, and any Agent Skills CLI. Sharp editing, retention psychology, and calibrated color science beat dumping thousands of tokens into AI video generation.
 
 <p align="center">
   <a href="assets/knit_demo.mp4">
@@ -68,7 +68,8 @@ python "<SKILL_DIR>/scripts/render_video.py" ./my_demo
 ```
 
 ### Key CLI Flags (`scripts/render_video.py`)
-- **Style & Format:** `--preset minimal|funky|high_impact|business`, `--platform youtube|reel|tiktok|x|web`, `--preview`, `--safe-zones`, `--hw`
+- **Style & Format:** `--preset minimal|funky|high_impact|business`, `--platform youtube|reel|tiktok|x|web`, `--color-grade auto|editorial_noir|warm_documentary|executive_clean|kinetic_pop|golden_cinema|blueprint_lab|none`, `--preview`, `--safe-zones`, `--hw`
+- **Subtitles & Language:** `--narration-lang en|hi|hinglish|es|fr|...`, `--subtitle-lang en|match` *(default `en` — captions & `.srt` stay in **English** even when TTS speaks Hindi, Hinglish, or other languages via per-scene `"subtitle_en"`)*
 - **Image / Graphic Generation:** `--image-engine auto|nano_banana|imagen|fal|wikimedia|procedural`, `--image-model nano_banana_3|nano_banana_pro|nano_banana_2|nano_banana_1`, `--visual-style <style>`, `--qa-continuity`, `--match-tone <0.0-1.0>`, `--no-gen`
 - **Audio & Safety:** `--tts-engine auto|edge|offline|none` (**fails loudly with exit code 2** if all TTS fails), `--allow-silent-tts`, `--allow-placeholders` (missing media fails with exit code 3 by default), `--lenient`, `--no-tts`, `--no-sfx`
 
@@ -76,7 +77,9 @@ python "<SKILL_DIR>/scripts/render_video.py" ./my_demo
 
 ## Core Capabilities
 
-- **4 Modular Video Presets (`presets/`) & 6 Addressable Modules (`modules/`):** `minimal`, `funky`, `high_impact`, `business` backed by editable `layouts.json`, `animations.json`, `backdrops.json`, `transitions.json`, `carousels.json`, and **`fonts.json`** — tweak any rule even after rendering.
+- **4 Modular Video Presets (`presets/`) & 7 Addressable Modules (`modules/`):** `minimal`, `funky`, `high_impact`, `business` backed by editable `layouts.json`, `animations.json`, `backdrops.json`, `transitions.json`, `carousels.json`, **`fonts.json`**, and **`color_science.json`** — tweak any rule even after rendering.
+- **Filmic Color Science & Unified Grading (`scripts/color_grade.py`, `modules/color_science.json`):** Fast LUT-cached Rec.709 grading across renders, live clips, and backdrops — exposure EV, S-curve contrast, filmic toe lift & highlight shoulder roll-off, Kelvin/tint balance, shadow/highlight split-toning, and highlight-safe vibrance (applied *before* captions so text stays razor-sharp).
+- **English-Only Subtitles + Multilingual Human-Like TTS:** Spoken narration adapts to Hindi, Hinglish, English, Spanish, French, Japanese, and more with auto-selected neural voices + natural breath/pause prosody, while **burned-in captions & `.srt` stay in English by default** (`"subtitle_en"`).
 - **Image / Graphic Generation with Head-Tail Continuity (`scripts/generate_images.py`, `presets/visual_styles.json`):**
   - Multi-engine backend: **Nano Banana** (`gemini-nano-banana-3` → `3.1-flash-image` → `3-pro-image-preview` → `2.5-flash-image`), **Imagen 3**, **Fal**, **Wikimedia Commons**, and an offline **procedural atelier** renderer.
   - **Classical art craft baked in:** `1_point`, `2_point`, `3_point_low`, `3_point_high`, `isometric`, and `atmospheric` perspectives; `rembrandt`, `tenebrism`, `golden_side`, `studio_clean`, and `overcast_north` lighting; **8 visual styles** (`oil_classical`, `oil_impasto`, `architectural_ink`, `technical_blueprint`, `editorial_collage`, `dossier_noir`, `minimal_studio`, `kinetic_graphic`) and **7 60-30-10 color harmonies**.
@@ -96,6 +99,7 @@ python "<SKILL_DIR>/scripts/render_video.py" ./my_demo
 ## Documentation
 
 - [`SKILL.md`](SKILL.md) — Compact agent schema & workflow
+- [`references/retention_editing_guide.md`](references/retention_editing_guide.md) — Non-AI storytelling, 3-sec hooks, Zeigarnik retention loops, pacing, English-only subtitle rule & low-token dev/student mission
 - [`references/visual_craft_guide.md`](references/visual_craft_guide.md) — Vanishing points, oil painting physics & Head-Tail continuity
 - [`references/typography_guide.md`](references/typography_guide.md) — Font pairing rules, video editing techniques & unlisted-font learning
 - [`references/storyboard_guide.md`](references/storyboard_guide.md) — 6-beat storytelling arc

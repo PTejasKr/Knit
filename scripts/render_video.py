@@ -33,6 +33,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import audio_vibe as av
+import color_grade as cg
 import font_pairing as fp_mod
 import generate_images as gimg
 
@@ -891,7 +892,9 @@ def synthesize_scene_audio(scenes: list[dict], work_dir: Path, voice: str, rate:
                            use_tts: bool, vibe: str = "curiosity",
                            ref_profile: dict[str, Any] | None = None,
                            explicit_rate: bool = False,
-                           tts_engine: str = "auto") -> list[dict]:
+                           tts_engine: str = "auto",
+                           narration_lang: str = "en",
+                           subtitle_lang: str = "en") -> list[dict]:
     """Attach audio_path, word timings, behavioral prosody, tts_status, and duration per scene.
 
     tts_engine:
@@ -915,10 +918,44 @@ def synthesize_scene_audio(scenes: list[dict], work_dir: Path, voice: str, rate:
         except Exception:
             pass
 
+    LANG_VOICES = {
+        "en": "en-US-AndrewMultilingualNeural",
+        "en-in": "en-IN-PrabhatNeural",
+        "hinglish": "en-IN-PrabhatNeural",
+        "hi": "hi-IN-MadhurNeural",
+        "es": "es-ES-AlvaroNeural",
+        "fr": "fr-FR-HenriNeural",
+        "de": "de-DE-ConradNeural",
+        "pt": "pt-BR-AntonioNeural",
+        "it": "it-IT-DiegoNeural",
+        "ja": "ja-JP-KeitaNeural",
+        "ko": "ko-KR-InJoonNeural",
+        "zh": "zh-CN-YunxiNeural",
+        "ar": "ar-EG-ShakirNeural",
+        "ru": "ru-RU-DmitryNeural",
+        "bn": "bn-IN-BashkarNeural",
+        "ta": "ta-IN-ValluvarNeural",
+        "te": "te-IN-MohanNeural",
+        "mr": "mr-IN-ManoharNeural",
+    }
+
+    def _project_subtitle_words(sub_text: str, spoken_words: list[dict[str, Any]], fallback_dur: float) -> list[dict[str, Any]]:
+        toks = sub_text.split()
+        if not toks:
+            return spoken_words
+        t0 = float(spoken_words[0]["start"]) if spoken_words else 0.0
+        t1 = float(spoken_words[-1]["end"]) if spoken_words else max(0.4, fallback_dur)
+        span = max(0.4, t1 - t0)
+        dt = span / len(toks)
+        return [{"word": w, "start": t0 + j * dt, "end": t0 + (j + 1) * dt} for j, w in enumerate(toks)]
+
     results = []
     total_sc = len(scenes)
     for i, sc in enumerate(scenes):
         narr = (sc.get("narration") or "").strip()
+        sub_en = str(sc.get("subtitle_en") or sc.get("caption_text") or "").strip()
+        sc_lang = str(sc.get("narration_lang") or narration_lang or "en").lower().strip()
+        sc_voice = str(sc.get("tts_voice") or (LANG_VOICES.get(sc_lang, voice) if (sc_lang != "en" and voice == "en-US-AndrewMultilingualNeural") else voice))
         explicit_dur = sc.get("duration")
         s_rate, s_pitch, tail_pause = av.beat_prosody(vibe, sc, i, total_sc,
                                                       base_rate=base_rate, base_pitch=base_pitch)
@@ -938,7 +975,7 @@ def synthesize_scene_audio(scenes: list[dict], work_dir: Path, voice: str, rate:
 
         if narr and tts_engine != "none":
             import hashlib
-            hkey = hashlib.md5(f"wb|{tts_engine}|{voice}|{s_rate}|{s_pitch}|{narr}".encode("utf-8")).hexdigest()[:10]
+            hkey = hashlib.md5(f"wb|{tts_engine}|{sc_voice}|{s_rate}|{s_pitch}|{narr}".encode("utf-8")).hexdigest()[:10]
             mp3 = audio_dir / f"s{i:02d}_{hkey}.mp3"
             off_wav = audio_dir / f"s{i:02d}_{hkey}_off.wav"
             meta_json = audio_dir / f"s{i:02d}_{hkey}.json"
@@ -956,7 +993,7 @@ def synthesize_scene_audio(scenes: list[dict], work_dir: Path, voice: str, rate:
                         for attempt in range(3):
                             try:
                                 p_try = s_pitch if attempt < 2 else "+0Hz"
-                                words = asyncio.run(_synth_edge(narr, mp3, voice=voice, rate=s_rate, pitch=p_try))
+                                words = asyncio.run(_synth_edge(narr, mp3, voice=sc_voice, rate=s_rate, pitch=p_try))
                                 if mp3.exists() and mp3.stat().st_size > 500:
                                     meta_json.write_text(json.dumps(words), encoding="utf-8")
                                     break
@@ -1005,6 +1042,12 @@ def synthesize_scene_audio(scenes: list[dict], work_dir: Path, voice: str, rate:
             est_dur = max(float(explicit_dur or 0.0), max(2.2, len(narr.split()) / 2.7))
             rec["duration"] = est_dur
             rec["words"] = _estimate_words(est_dur)
+        # English-only subtitle default: display subtitle_en / caption_text synced to spoken TTS audio!
+        if str(subtitle_lang or "en").lower() != "match" and sub_en:
+            rec["words"] = _project_subtitle_words(sub_en, rec.get("words") or [], rec["duration"])
+            rec["subtitle_lang"] = "en"
+        else:
+            rec["subtitle_lang"] = str(subtitle_lang or "en").lower()
         results.append(rec)
     return results
 
@@ -1031,6 +1074,7 @@ ANIMATIONS_MOD = load_module("animations")
 BACKDROPS_MOD = load_module("backdrops")
 TRANSITIONS_MOD = load_module("transitions")
 CAROUSELS_MOD = load_module("carousels")
+COLOR_MOD = load_module("color_science")
 
 
 def resolve_aspect(raw: str | None) -> str:
@@ -1285,7 +1329,7 @@ def build_audio_track(out_wav: Path, total_dur: float, scene_starts: list[float]
 class Renderer:
     def __init__(self, w: int, h: int, fps: int, assets: AssetCache, global_accent: str = "green",
                  preset: dict[str, Any] | None = None, layout: dict[str, Any] | None = None,
-                 show_safe_zones: bool = False):
+                 show_safe_zones: bool = False, color_grade: str | None = None):
         self.w = w
         self.h = h
         self.fps = fps
@@ -1294,6 +1338,8 @@ class Renderer:
         self.preset = preset or {}
         self.layout = layout or get_layout("9:16" if h > w else "16:9")
         self.show_safe_zones = show_safe_zones
+        g_name, g_cfg = cg.resolve_grade_profile(color_grade, preset_name=self.preset.get("name"))
+        self.grader = cg.ColorGrader(g_name, g_cfg)
         self.s = min(w / 1920.0, h / 1080.0)  # Scale factor relative to 1080p
         self.is_vertical = h > w
         vig_strength = float(self.preset.get("vignette", 0.45))
@@ -1359,6 +1405,10 @@ class Renderer:
             M[1, 2] += dy
             frame = cv2.warpAffine(frame, M, (self.w, self.h), flags=cv2.INTER_LINEAR,
                                    borderMode=cv2.BORDER_REFLECT_101)
+
+        # Unified Rec.709 filmic color grading applied across renders, clips & backdrops (keeps captions crisp!)
+        if self.grader.enabled:
+            frame = self.grader.apply(frame)
 
         if show_captions and words and stype not in ("scramble_text",):
             frame = self._overlay_captions(frame, words, t, accent, scene=sc)
@@ -2316,6 +2366,7 @@ KNOWN_SCENE_KEYS = {
     "value", "unit", "kicker", "nodes", "cards", "pills", "desaturate",
     "left_label", "left_metric", "right_label", "right_metric",
     "caption_y", "caption_x",
+    "subtitle_en", "caption_text", "narration_lang", "tts_voice",
     "image_prompt", "visual", "visual_style", "head_image", "tail_image",
     "delta", "chain_from_prev", "role", "perspective", "lighting", "harmony",
 }
@@ -2447,6 +2498,18 @@ def validate_storyboard(sb: Any, assets_dir: Path | None = None,
             warns.append(
                 f"Scene {i}: long narration ({wc} words, ~{wc / 2.5:.0f}s). Consider splitting or trimming."
             )
+        # English-only subtitle default warning when non-English narration lacks subtitle_en
+        sub_lang = str(sb.get("subtitle_lang", "en")).lower()
+        if sub_lang == "en" and narr_str and not (sc.get("subtitle_en") or sc.get("caption_text")):
+            if has_devanagari(narr_str) or has_unsupported_script(narr_str):
+                warns.append(f"Scene {i}: non-English narration without 'subtitle_en' — add 'subtitle_en' to keep subtitles in English by default.")
+        # Hook psychology warning on Beat 1 (avoid slow generic intros!)
+        if i == 1 and narr_str:
+            low_n = narr_str.lower()
+            for cliché in ("hi everyone", "hello guys", "hey guys", "welcome back", "in this video", "today i will show", "today i'm going to show"):
+                if low_n.startswith(cliché):
+                    warns.append(f"Scene 1: weak intro hook ('{cliché}...') — open in media res with a broken assumption, failure, or stakes question (see references/retention_editing_guide.md).")
+                    break
 
         # Check unsupported script glyphs (Arabic/CJK/Thai etc.) + Devanagari shaping availability
         for tk in ("title", "subtitle", "unit", "kicker", "narration"):
@@ -2512,6 +2575,11 @@ def main() -> int:
     ap.add_argument("--qa-continuity", action="store_true", help="Run OpenCV/LAB Head-Tail continuity QA")
     ap.add_argument("--match-tone", type=float, default=0.0, help="Subtle LAB tone match (0.0-1.0) toward Head frame")
     ap.add_argument("--no-gen", action="store_true", help="Skip auto-generating image_prompt/visual plates")
+    ap.add_argument("--color-grade", default=None,
+                    help="Filmic color-science profile (auto|editorial_noir|warm_documentary|executive_clean|kinetic_pop|golden_cinema|blueprint_lab|none)")
+    ap.add_argument("--narration-lang", default=None, help="Spoken TTS language code (en|hi|hinglish|es|fr|de|ja|...)")
+    ap.add_argument("--subtitle-lang", choices=["en", "match"], default=None,
+                    help="Subtitle language policy (default: en — English subtitles even when TTS speaks another language)")
     args = ap.parse_args()
 
     if not shutil.which("ffmpeg"):
@@ -2657,11 +2725,16 @@ def main() -> int:
             print(f"  [warn] music_track not found: {mp}", file=sys.stderr)
 
     tts_engine = "none" if args.no_tts else args.tts_engine
-    print(f"Vibe: {vibe} | Music: {music_track.name if music_track else 'procedural'} | TTS: {tts_engine}", flush=True)
+    narration_lang = str(args.narration_lang or sb.get("narration_lang") or "en").lower()
+    subtitle_lang = str(args.subtitle_lang or sb.get("subtitle_lang") or "en").lower()
+    active_grade = args.color_grade or sb.get("color_grade") or "auto"
+    g_name, _ = cg.resolve_grade_profile(active_grade, preset_name=preset_name)
+    print(f"Vibe: {vibe} | Grade: {g_name} | Narr: {narration_lang} | Subs: {subtitle_lang} | Music: {music_track.name if music_track else 'procedural'} | TTS: {tts_engine}", flush=True)
     print(f"Synthesizing narration for {len(scenes)} scenes...", flush=True)
     tts_recs = synthesize_scene_audio(scenes, work_dir, voice, rate, use_tts=(tts_engine != "none"),
                                       vibe=vibe, ref_profile=ref_profile,
-                                      explicit_rate=("voice_rate" in sb), tts_engine=tts_engine)
+                                      explicit_rate=("voice_rate" in sb), tts_engine=tts_engine,
+                                      narration_lang=narration_lang, subtitle_lang=subtitle_lang)
     silent_scenes = [i + 1 for i, r in enumerate(tts_recs) if r.get("tts_status") == "silent_fallback"]
     if silent_scenes:
         msg = f"TTS_WARNING: {len(silent_scenes)}/{len(scenes)} scene(s) fell back to SILENCE (scenes: {silent_scenes})."
@@ -2732,7 +2805,8 @@ def main() -> int:
     ]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
     renderer = Renderer(w, h, fps, AssetCache(assets_dir), global_accent=accent, preset=preset,
-                        layout=layout, show_safe_zones=bool(args.safe_zones and args.preview))
+                        layout=layout, show_safe_zones=bool(args.safe_zones and args.preview),
+                        color_grade=active_grade)
 
     print(f"Rendering {len(scenes)} scenes [{args.platform}/{hw_enc or 'libx264'}] {w}x{h} @ {fps}fps -> {out_path.name}", flush=True)
     prev_tail: np.ndarray | None = None

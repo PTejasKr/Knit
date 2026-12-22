@@ -1,0 +1,116 @@
+{
+  "_comment": "Addressable Rec.709 / ACES-inspired filmic color-science & grading module for Knit. Keeps animated renders, screenshots, live clips, and backdrops unified with zero LLM tokens.",
+  "profiles": {
+    "editorial_noir": {
+      "label": "Editorial Noir (High Contrast)",
+      "note": "Deep velvet toe, crisp contrast, cool steel shadows paired with restrained warm highlights for investigative/dark demos.",
+      "exposure_ev": -0.04,
+      "contrast": 1.12,
+      "toe_lift": 0.025,
+      "shoulder_rolloff": 0.22,
+      "temp_shift": -0.03,
+      "tint_shift": 0.0,
+      "shadow_rgb": [-0.025, -0.006, 0.032],
+      "highlight_rgb": [0.024, 0.014, -0.014],
+      "saturation": 0.94,
+      "vibrance": 0.14
+    },
+    "warm_documentary": {
+      "label": "Warm Documentary (Veritasium Calm)",
+      "note": "Faithful skin tones, gentle filmic shoulder, subtle warm-paper lift ideal for explainers and student walkthroughs.",
+      "exposure_ev": 0.04,
+      "contrast": 1.05,
+      "toe_lift": 0.032,
+      "shoulder_rolloff": 0.28,
+      "temp_shift": 0.04,
+      "tint_shift": 0.005,
+      "shadow_rgb": [-0.010, -0.004, 0.018],
+      "highlight_rgb": [0.028, 0.016, -0.018],
+      "saturation": 0.98,
+      "vibrance": 0.10
+    },
+    "executive_clean": {
+      "label": "Executive Neutral (Rec.709 Clean)",
+      "note": "Calibrated neutral whites, crisp midtone separation, whisper-cool slate shadows for B2B/SaaS/boardroom clarity.",
+      "exposure_ev": 0.02,
+      "contrast": 1.06,
+      "toe_lift": 0.016,
+      "shoulder_rolloff": 0.18,
+      "temp_shift": -0.015,
+      "tint_shift": 0.0,
+      "shadow_rgb": [-0.014, -0.004, 0.020],
+      "highlight_rgb": [0.010, 0.008, 0.004],
+      "saturation": 0.95,
+      "vibrance": 0.08
+    },
+    "kinetic_pop": {
+      "label": "Kinetic Launch Pop (Protected Chroma)",
+      "note": "Punchy micro-contrast, controlled vibrance that boosts muted UI/art while protecting highlights from turning neon.",
+      "exposure_ev": 0.05,
+      "contrast": 1.14,
+      "toe_lift": 0.018,
+      "shoulder_rolloff": 0.20,
+      "temp_shift": 0.015,
+      "tint_shift": -0.005,
+      "shadow_rgb": [-0.020, 0.0, 0.030],
+      "highlight_rgb": [0.030, 0.014, -0.012],
+      "saturation": 1.04,
+      "vibrance": 0.22
+    },
+    "golden_cinema": {
+      "label": "Golden Cinema (Old Master / Oil Match)",
+      "note": "Warm ochre key light against cool ultramarine shadow lift with buttery highlight roll-off — blends oil paintings & film clips seamlessly.",
+      "exposure_ev": 0.0,
+      "contrast": 1.10,
+      "toe_lift": 0.035,
+      "shoulder_rolloff": 0.30,
+      "temp_shift": 0.055,
+      "tint_shift": 0.008,
+      "shadow_rgb": [-0.028, -0.008, 0.038],
+      "highlight_rgb": [0.040, 0.022, -0.026],
+      "saturation": 0.96,
+      "vibrance": 0.16
+    },
+    "blueprint_lab": {
+      "label": "Blueprint Lab (Technical / Dev Demos)",
+      "note": "Clean navy shadow anchor, sharp luminance separation for code/diagrams/cyan callouts with zero muddy warmth.",
+      "exposure_ev": 0.0,
+      "contrast": 1.09,
+      "toe_lift": 0.015,
+      "shoulder_rolloff": 0.18,
+      "temp_shift": -0.045,
+      "tint_shift": -0.006,
+      "shadow_rgb": [-0.022, -0.002, 0.036],
+      "highlight_rgb": [0.008, 0.016, 0.024],
+      "saturation": 0.97,
+      "vibrance": 0.14
+    },
+    "neutral": {
+      "label": "Neutral Passthrough",
+      "note": "Disable color grading (raw BT.709 output).",
+      "exposure_ev": 0.0,
+      "contrast": 1.0,
+      "toe_lift": 0.0,
+      "shoulder_rolloff": 0.0,
+      "temp_shift": 0.0,
+      "tint_shift": 0.0,
+      "shadow_rgb": [0.0, 0.0, 0.0],
+      "highlight_rgb": [0.0, 0.0, 0.0],
+      "saturation": 1.0,
+      "vibrance": 0.0
+    }
+  },
+  "preset_defaults": {
+    "minimal": "warm_documentary",
+    "funky": "kinetic_pop",
+    "high_impact": "editorial_noir",
+    "business": "executive_clean"
+  },
+  "backdrop_defaults": {
+    "blueprint": "blueprint_lab",
+    "paper": "warm_documentary",
+    "cream": "warm_documentary",
+    "slate": "executive_clean",
+    "dark": "editorial_noir"
+  }
+}
