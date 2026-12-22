@@ -109,11 +109,34 @@ class TestRendererComponents(unittest.TestCase):
             self.assertEqual(out.dtype, np.uint8)
 
     def test_validate_storyboard_catches_typos(self):
-        warns = rv.validate_storyboard({
+        errs, warns = rv.validate_storyboard({
+            "aspect": "21:9",
             "font_pair": "nope",
             "scenes": [{"type": "bad_scene", "transition": "bad_tr"}],
         })
-        self.assertEqual(len(warns), 3)
+        self.assertEqual(len(errs), 4)
+        self.assertTrue(any("21:9" in e for e in errs))
+        l_errs, l_warns = rv.validate_storyboard({
+            "aspect": "21:9",
+            "font_pair": "nope",
+            "scenes": [{"type": "bad_scene", "transition": "bad_tr"}],
+        }, strict=False)
+        self.assertEqual(len(l_errs), 1)
+        self.assertEqual(len(l_warns), 3)
+
+    def test_validate_missing_image_and_long_narration(self):
+        with tempfile.TemporaryDirectory() as td:
+            long_text = " ".join(["word"] * 400)
+            errs, warns = rv.validate_storyboard({
+                "scenes": [{"type": "title_echo", "image": "DOES_NOT_EXIST.PNG", "narration": long_text}],
+            }, assets_dir=Path(td))
+            self.assertTrue(any("DOES_NOT_EXIST.PNG" in e for e in errs))
+            self.assertTrue(any("400 words" in w for w in warns))
+            errs_cap, _ = rv.validate_storyboard({
+                "max_duration": 30,
+                "scenes": [{"type": "stat_slam", "value": "10", "narration": long_text}],
+            }, assets_dir=Path(td))
+            self.assertTrue(any("max_duration" in e for e in errs_cap))
 
     def test_caption_pages_merge_orphan(self):
         words = [{"word": f"w{i}", "start": i * 0.2, "end": (i + 1) * 0.2} for i in range(7)]
@@ -175,6 +198,110 @@ class TestAudioAndSRT(unittest.TestCase):
                     use_tts=True, tts_engine="edge",
                 )
             self.assertEqual(recs[0]["tts_status"], "silent_fallback")
+
+
+class TestEndToEndCLI(unittest.TestCase):
+    """Real subprocess CLI checks: failure exit codes + full rendered MP4 & audio-peak verification."""
+
+    def _run_cli(self, *args: str):
+        import subprocess
+        return subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "render_video.py"), *args],
+            capture_output=True, text=True, timeout=90,
+        )
+
+    def test_cli_fails_loudly_on_bad_inputs(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            (d / "assets").mkdir()
+            # 1) Missing image -> exit 3
+            sb = d / "missing.json"
+            sb.write_text(json.dumps({"scenes": [{"type": "title_echo", "image": "DOES_NOT_EXIST.PNG"}]}), encoding="utf-8")
+            r = self._run_cli(str(sb), str(d / "m.mp4"), "--no-tts", "--preview")
+            self.assertEqual(r.returncode, 3, r.stderr)
+            self.assertIn("DOES_NOT_EXIST.PNG", r.stderr)
+
+            # 2) Bad aspect ratio -> exit 1
+            sb2 = d / "aspect.json"
+            sb2.write_text(json.dumps({"aspect": "21:9", "scenes": [{"type": "stat_slam", "value": "1"}]}), encoding="utf-8")
+            r2 = self._run_cli(str(sb2), str(d / "a.mp4"), "--no-tts", "--preview")
+            self.assertEqual(r2.returncode, 1, r2.stderr)
+            self.assertIn("21:9", r2.stderr)
+
+            # 3) Unknown scene type -> exit 1
+            sb3 = d / "badscene.json"
+            sb3.write_text(json.dumps({"scenes": [{"type": "nonexistent_template"}]}), encoding="utf-8")
+            r3 = self._run_cli(str(sb3), str(d / "b.mp4"), "--no-tts", "--preview")
+            self.assertEqual(r3.returncode, 1, r3.stderr)
+            self.assertIn("nonexistent_template", r3.stderr)
+
+    def test_default_tts_failure_aborts_with_exit_2(self):
+        import unittest.mock as mock
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            (d / "assets").mkdir()
+            sb = d / "tts.json"
+            sb.write_text(json.dumps({"scenes": [{"type": "stat_slam", "value": "1", "narration": "Needs voice."}]}), encoding="utf-8")
+            out_mp4 = d / "t.mp4"
+            with mock.patch.object(sys, "argv", ["render_video.py", str(sb), str(out_mp4), "--tts-engine", "edge", "--preview"]), \
+                 mock.patch.object(rv, "_synth_edge", side_effect=RuntimeError("unreachable")):
+                rc = rv.main()
+            self.assertEqual(rc, 2)
+            self.assertFalse(out_mp4.exists())
+
+    def test_full_video_render_streams_and_audio_peaks(self):
+        import re
+        import shutil
+        import subprocess
+        if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+            self.skipTest("ffmpeg/ffprobe not installed")
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            (d / "assets").mkdir()
+            Image.new("RGB", (640, 360), (24, 32, 48)).save(d / "assets" / "hero.png")
+            out_mp4 = d / "final.mp4"
+            sb = d / "storyboard.json"
+            sb.write_text(json.dumps({
+                "preset": "high_impact",
+                "aspect": "landscape",
+                "scenes": [
+                    {"type": "title_echo", "image": "hero.png", "title": "E2E Test",
+                     "narration": "Testing full video output and audio loudness."},
+                    {"type": "stat_slam", "transition": "split_invert", "value": "OK",
+                     "unit": "Verified", "narration": "Audio peaks stay clean."},
+                ],
+            }), encoding="utf-8")
+
+            tts_flag = ["--tts-engine", "offline"] if (
+                sys.platform.startswith("win")
+                or (sys.platform == "darwin" and shutil.which("say"))
+                or shutil.which("espeak-ng") or shutil.which("espeak")
+            ) else ["--no-tts"]
+            r = self._run_cli(str(sb), str(out_mp4), *tts_flag, "--preview")
+            self.assertEqual(r.returncode, 0, r.stdout + "\n" + r.stderr)
+            self.assertTrue(out_mp4.exists() and out_mp4.stat().st_size > 10_000)
+            self.assertTrue((d / ".render_cache" / "qa_sheet.jpg").exists())
+            self.assertTrue((d / ".render_cache" / "timeline.json").exists())
+
+            pr = subprocess.run(
+                ["ffprobe", "-v", "error", "-show_entries",
+                 "stream=codec_name,color_space,color_primaries,color_transfer,channels,sample_rate",
+                 "-of", "compact=p=0:nk=1", str(out_mp4)],
+                capture_output=True, text=True, check=True,
+            ).stdout
+            self.assertIn("bt709|bt709|bt709", pr)
+            self.assertIn("aac|48000|2", pr)
+
+            vd = subprocess.run(
+                ["ffmpeg", "-i", str(out_mp4), "-af", "volumedetect", "-f", "null", "-"],
+                capture_output=True, text=True,
+            ).stderr
+            m_mean = re.search(r"mean_volume:\s*([-0-9.]+)\s*dB", vd)
+            m_max = re.search(r"max_volume:\s*([-0-9.]+)\s*dB", vd)
+            self.assertIsNotNone(m_mean, vd)
+            self.assertIsNotNone(m_max, vd)
+            self.assertGreater(float(m_mean.group(1)), -45.0, f"Audio too quiet: {vd}")
+            self.assertLessEqual(float(m_max.group(1)), 0.0, f"Audio clipping: {vd}")
 
 
 if __name__ == "__main__":

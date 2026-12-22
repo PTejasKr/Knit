@@ -980,7 +980,13 @@ def resolve_aspect(raw: str | None) -> str:
         "vertical": "9:16", "portrait": "9:16",
         "feed": "4:5", "square": "1:1",
     }
-    return aliases.get(s, s if s in ("16:9", "9:16", "4:5", "1:1") else "16:9")
+    resolved = aliases.get(s, s)
+    if resolved not in ("16:9", "9:16", "4:5", "1:1"):
+        raise ValueError(
+            f"Unsupported aspect ratio '{raw}'. Valid options: 16:9 (landscape/horizontal), "
+            "9:16 (portrait/vertical), 4:5 (feed), 1:1 (square)."
+        )
+    return resolved
 
 
 def get_layout(aspect: str) -> dict[str, Any]:
@@ -2220,20 +2226,81 @@ KNOWN_TRANSITIONS = {
 }
 
 
-def validate_storyboard(sb: dict) -> list[str]:
-    """Preflight check (catches typos in scene/transition/font_pair before burning render time)."""
+def _collect_media_refs(sc: dict) -> list[str]:
+    refs: list[str] = []
+    for k in ("image", "clip"):
+        if sc.get(k):
+            refs.append(str(sc[k]))
+    for k in ("images",):
+        for item in (sc.get(k) or []):
+            if item:
+                refs.append(str(item))
+    for k in ("nodes", "cards"):
+        for obj in (sc.get(k) or []):
+            if isinstance(obj, dict):
+                for mk in ("image", "clip"):
+                    if obj.get(mk):
+                        refs.append(str(obj[mk]))
+    return refs
+
+
+def validate_storyboard(sb: dict, assets_dir: Path | None = None,
+                        strict: bool = True) -> tuple[list[str], list[str]]:
+    """Preflight validation returning (errors, warnings).
+
+    Catches typos in aspect/preset/font_pair/type/transition, missing image/clip
+    files, and bloated narration word counts BEFORE burning render time.
+    """
+    errors: list[str] = []
     warns: list[str] = []
-    fp = sb.get("font_pair", "swiss")
-    if fp not in FONT_PAIRINGS:
-        warns.append(f"Unknown font_pair '{fp}', falling back to 'swiss'")
-    for i, sc in enumerate(sb.get("scenes", [])):
+    target = errors if strict else warns
+
+    if sb.get("aspect") is not None:
+        try:
+            resolve_aspect(sb.get("aspect"))
+        except ValueError as e:
+            errors.append(str(e))
+
+    fp = sb.get("font_pair")
+    if fp is not None and fp not in FONT_PAIRINGS:
+        target.append(f"Unknown font_pair '{fp}'. Valid: {', '.join(sorted(FONT_PAIRINGS))}")
+
+    pr = sb.get("preset")
+    if pr is not None and not (PRESETS_DIR / f"{str(pr).lower().replace('-', '_')}.json").exists():
+        errors.append(f"Unknown preset '{pr}'. Valid: minimal, funky, high_impact, business")
+
+    total_words = 0
+    for i, sc in enumerate(sb.get("scenes", []), start=1):
         st = sc.get("type", "media_showcase")
         if st not in KNOWN_SCENES:
-            warns.append(f"Scene {i+1}: unknown type '{st}', falling back to 'media_showcase'")
+            target.append(f"Scene {i}: unknown type '{st}'. Valid: {', '.join(sorted(KNOWN_SCENES))}")
         tr = sc.get("transition")
         if tr and tr not in KNOWN_TRANSITIONS:
-            warns.append(f"Scene {i+1}: unknown transition '{tr}', falling back to default wipe")
-    return warns
+            target.append(f"Scene {i}: unknown transition '{tr}'. Valid: {', '.join(sorted(KNOWN_TRANSITIONS))}")
+        narr = (sc.get("narration") or "").strip()
+        wc = len(narr.split())
+        total_words += wc
+        if wc > 65:
+            warns.append(
+                f"Scene {i}: long narration ({wc} words, ~{wc / 2.5:.0f}s). Consider splitting or trimming."
+            )
+        if assets_dir is not None:
+            for ref in _collect_media_refs(sc):
+                p = Path(ref) if Path(ref).is_absolute() else (assets_dir / ref)
+                if not (p.exists() and p.is_file()):
+                    errors.append(f"Scene {i}: missing media file '{ref}' (looked in {assets_dir})")
+
+    est_total_s = total_words / 2.5  # ~150 WPM documentary baseline
+    if total_words > 220:
+        warns.append(
+            f"Long total narration ({total_words} words, ~{est_total_s:.0f}s / {est_total_s / 60:.1f} min at ~150 WPM)."
+        )
+    max_dur = sb.get("max_duration")
+    if max_dur is not None and est_total_s > float(max_dur):
+        errors.append(
+            f"Narration (~{est_total_s:.0f}s, {total_words} words) exceeds storyboard max_duration ({max_dur}s)."
+        )
+    return errors, warns
 
 
 # ---------------------------------------------------------------------------
@@ -2253,7 +2320,13 @@ def main() -> int:
     ap.add_argument("--tts-engine", choices=["auto", "edge", "offline", "none"], default="auto",
                     help="TTS backend: auto (edge -> local OS fallback), edge, offline (SAPI/say/espeak), none")
     ap.add_argument("--strict-tts", action="store_true",
-                    help="Exit non-zero (code 2) if any narrated scene fails TTS instead of rendering silently")
+                    help="Fail on TTS failure (now the default; kept for CLI backwards compatibility)")
+    ap.add_argument("--allow-silent-tts", action="store_true",
+                    help="Allow continuing with silent fallback if all TTS engines fail")
+    ap.add_argument("--allow-placeholders", action="store_true",
+                    help="Allow rendering wireframe placeholder cards for missing image files")
+    ap.add_argument("--lenient", action="store_true",
+                    help="Warn instead of failing on unknown scene types/transitions/font_pair")
     ap.add_argument("--no-tts", action="store_true", help="Alias for --tts-engine none")
     ap.add_argument("--no-sfx", action="store_true", help="Skip procedural SFX/ambient bed")
     args = ap.parse_args()
@@ -2275,7 +2348,11 @@ def main() -> int:
     if preset:
         print(f"Preset: {preset.get('label', preset_name)} ({preset_name})", flush=True)
 
-    aspect = resolve_aspect(sb.get("aspect") or preset.get("aspect", "16:9"))
+    try:
+        aspect = resolve_aspect(sb.get("aspect") or preset.get("aspect", "16:9"))
+    except ValueError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
     layout = get_layout(aspect)
     if args.preview:
         w = int(layout.get("preview_width", 960))
@@ -2304,8 +2381,22 @@ def main() -> int:
     if not scenes:
         print("ERROR: storyboard has no scenes", file=sys.stderr)
         return 1
-    for wn in validate_storyboard(sb):
-        print(f"  [warn] {wn}", file=sys.stderr)
+    errors, warns = validate_storyboard(sb, assets_dir=assets_dir, strict=not args.lenient)
+    if args.allow_placeholders:
+        kept = []
+        for er in errors:
+            if "missing media file" in er:
+                warns.append(er)
+            else:
+                kept.append(er)
+        errors = kept
+    for wn in warns:
+        print(f"  [warn] {wn}", file=sys.stderr, flush=True)
+    if errors:
+        for er in errors:
+            print(f"ERROR: {er}", file=sys.stderr, flush=True)
+        # Use exit code 3 for missing media assets, 1 for other validation errors
+        return 3 if any("missing media file" in e for e in errors) else 1
 
     # Resolve behavioral audio vibe + optional reference track analysis / music remix
     ref_profile = None
@@ -2353,8 +2444,9 @@ def main() -> int:
     if silent_scenes:
         msg = f"TTS_WARNING: {len(silent_scenes)}/{len(scenes)} scene(s) fell back to SILENCE (scenes: {silent_scenes})."
         print(msg, file=sys.stderr, flush=True)
-        if args.strict_tts:
-            print("ERROR: --strict-tts enabled; aborting to avoid shipping a silent video.", file=sys.stderr, flush=True)
+        if not args.allow_silent_tts:
+            print("ERROR: Narration failed (default is fail-fast). Fix network/TTS, use --tts-engine offline, "
+                  "or pass --allow-silent-tts to override.", file=sys.stderr, flush=True)
             return 2
 
     # Snap each scene duration to exact integer frame boundaries (zero cumulative A/V drift!)

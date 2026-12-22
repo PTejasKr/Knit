@@ -53,7 +53,7 @@ python "<SKILL_DIR>/scripts/capture_ui.py" http://localhost:3000/viewer ./my_dem
 python "<SKILL_DIR>/scripts/render_video.py" ./my_demo
 ```
 
-Flags: `--preview` (fast 540p draft), `--tts-engine auto|edge|offline|none` (auto falls back to local OS speech: SAPI / `say` / `espeak-ng`), `--strict-tts` (fail loudly with exit code 2 on TTS failure), `--no-tts` (silent timing check), `--no-sfx` (voiceover only).
+Flags: `--preview` (fast 540p draft), `--tts-engine auto|edge|offline|none` (auto tries `edge-tts`, then local OS speech: SAPI / `say` / `espeak-ng`; **fails loudly with exit code 2 by default** if TTS fails), `--allow-silent-tts`, `--allow-placeholders` (missing media fails with exit code 3 by default), `--lenient` (warn instead of failing on unknown templates/transitions/font_pair), `--no-tts` (silent timing check), `--no-sfx` (voiceover only).
 
 ## Tests & Font Licenses
 
