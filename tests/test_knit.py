@@ -464,6 +464,29 @@ class TestFontPairingAndImageGen(unittest.TestCase):
         self.assertTrue(any("weak intro hook" in w for w in warns), warns)
         self.assertTrue(any("subtitle_en" in w for w in warns), warns)
 
+    def test_mcp_server_protocol_and_tools(self):
+        import mcp_server as ms
+        init = ms.handle_message({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+        self.assertEqual(init["result"]["protocolVersion"], "2024-11-05")
+        self.assertEqual(init["result"]["serverInfo"]["name"], "knit")
+        self.assertIsNone(ms.handle_message({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+
+        tlist = ms.handle_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+        names = {t["name"] for t in tlist["result"]["tools"]}
+        self.assertTrue({"knit_list_styles", "knit_pair_font", "knit_validate_storyboard",
+                         "knit_generate_images", "knit_grade_image", "knit_render_video"}.issubset(names))
+
+        call = ms.handle_message({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                                  "params": {"name": "knit_list_styles", "arguments": {}}})
+        self.assertFalse(call["result"]["isError"])
+        payload = json.loads(call["result"]["content"][0]["text"])
+        self.assertIn("oil_classical", payload["visual_styles"])
+        self.assertIn("editorial_noir", payload["color_profiles"])
+        self.assertIn("swiss", payload["font_pairs"])
+
+        err = ms.handle_message({"jsonrpc": "2.0", "id": 4, "method": "nope/method"})
+        self.assertEqual(err["error"]["code"], -32601)
+
 
 if __name__ == "__main__":
     unittest.main()

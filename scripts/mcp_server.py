@@ -1,0 +1,262 @@
+#!/usr/bin/env python3
+"""Zero-dependency stdio MCP server for Knit (JSON-RPC 2.0, MCP protocol 2024-11-05).
+
+Lets Claude Code, Antigravity (AGY), Hermes, Codex, or any MCP client invoke Knit
+as native typed tools without constructing shell strings or installing extra packages.
+
+Tools exposed:
+  - knit_list_styles        : visual styles, perspectives, lighting rigs, color profiles & font pairs
+  - knit_pair_font          : classify, clash-check, synthesize & optionally save dynamic font pairs
+  - knit_validate_storyboard: strict preflight validation (schema, media, hooks, English-sub checks)
+  - knit_generate_images    : generate storyboard plates with Head-Tail continuity & OpenCV/LAB QA
+  - knit_grade_image        : apply filmic Rec.709 color grading to an image
+  - knit_render_video       : render storyboard.json to BT.709 MP4 + .srt + qa_sheet.jpg
+
+Run:
+  python scripts/mcp_server.py
+"""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR))
+
+import color_grade as cg
+import font_pairing as fp_mod
+import generate_images as gi
+import render_video as rv
+
+PROTOCOL_VERSION = "2024-11-05"
+SERVER_INFO = {"name": "knit", "version": "1.0.0"}
+
+TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "knit_list_styles",
+        "description": "List Knit's visual styles, perspectives (1/2/3-pt, isometric), lighting rigs, Nano Banana models, color-science profiles, and built-in/custom font pairs.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "knit_pair_font",
+        "description": "Classify an unlisted font, detect pairing contrast clashes, synthesize a complete 7-role font pair + video editing technique, and optionally persist it into modules/fonts.json.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "request": {"type": "string", "description": "Font name or combo shorthand (e.g. 'Georgia' or 'Georgia+Calibri')"},
+                "name": {"type": "string", "description": "Optional name when saving"},
+                "save": {"type": "boolean", "description": "Persist pair to modules/fonts.json custom_pairings", "default": False},
+            },
+            "required": ["request"],
+        },
+    },
+    {
+        "name": "knit_validate_storyboard",
+        "description": "Run strict preflight checks on a storyboard.json path (schema, typos, missing media, intro hook quality, English-subtitle default, dynamic fonts).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "storyboard_path": {"type": "string", "description": "Path to storyboard.json or its folder"},
+                "strict": {"type": "boolean", "default": True},
+            },
+            "required": ["storyboard_path"],
+        },
+    },
+    {
+        "name": "knit_generate_images",
+        "description": "Generate storyboard visual plates (Nano Banana / Imagen / Fal / Wikimedia / procedural) with Head-Tail continuity chaining and OpenCV/LAB QA.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "storyboard_path": {"type": "string"},
+                "engine": {"type": "string", "enum": ["auto", "nano_banana", "gemini", "imagen", "fal", "wikimedia", "procedural"], "default": "auto"},
+                "model": {"type": "string", "default": "nano_banana_3"},
+                "style": {"type": "string"},
+                "qa_continuity": {"type": "boolean", "default": True},
+                "match_tone": {"type": "number", "default": 0.0},
+                "force": {"type": "boolean", "default": False},
+            },
+            "required": ["storyboard_path"],
+        },
+    },
+    {
+        "name": "knit_grade_image",
+        "description": "Apply a zero-token filmic Rec.709 color-science grading profile to an image file.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "input_path": {"type": "string"},
+                "output_path": {"type": "string"},
+                "profile": {"type": "string", "default": "editorial_noir"},
+                "strength": {"type": "number", "default": 1.0},
+            },
+            "required": ["input_path", "output_path"],
+        },
+    },
+    {
+        "name": "knit_render_video",
+        "description": "Render storyboard.json into a BT.709 stereo H.264 MP4 + English .srt sidecar + QA contact sheet.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "storyboard_path": {"type": "string"},
+                "output_path": {"type": "string"},
+                "preset": {"type": "string", "enum": ["minimal", "funky", "high_impact", "business"]},
+                "platform": {"type": "string", "enum": ["youtube", "reel", "tiktok", "x", "web"], "default": "youtube"},
+                "color_grade": {"type": "string"},
+                "narration_lang": {"type": "string"},
+                "subtitle_lang": {"type": "string", "enum": ["en", "match"]},
+                "image_engine": {"type": "string", "enum": ["auto", "nano_banana", "gemini", "imagen", "fal", "wikimedia", "procedural"]},
+                "qa_continuity": {"type": "boolean", "default": False},
+                "match_tone": {"type": "number", "default": 0.0},
+                "tts_engine": {"type": "string", "enum": ["auto", "edge", "offline", "none"], "default": "auto"},
+                "preview": {"type": "boolean", "default": False},
+                "safe_zones": {"type": "boolean", "default": False},
+            },
+            "required": ["storyboard_path"],
+        },
+    },
+]
+
+
+def _resolve_sb(raw: str) -> Path:
+    p = Path(raw).resolve()
+    return p / "storyboard.json" if p.is_dir() else p
+
+
+def _handle_tool(name: str, args: dict[str, Any]) -> tuple[bool, Any]:
+    if name == "knit_list_styles":
+        vis = gi.load_visual_catalog()
+        col = cg.load_color_catalog()
+        return False, {
+            "visual_models": list((vis.get("models") or {}).keys()),
+            "visual_styles": list((vis.get("styles") or {}).keys()),
+            "perspectives": list((vis.get("perspectives") or {}).keys()),
+            "lighting": list((vis.get("lighting") or {}).keys()),
+            "color_profiles": list((col.get("profiles") or {}).keys()),
+            "font_pairs": {k: v.get("_origin", "builtin") for k, v in fp_mod.list_all_pairings().items()},
+        }
+    if name == "knit_pair_font":
+        spec = fp_mod.synthesize_font_pair(args["request"], name=args.get("name"), save=bool(args.get("save", False)))
+        out = {k: v for k, v in spec.items() if k != "roles"}
+        out["verified_loads"] = fp_mod.verify_pair_loads(spec)
+        return False, out
+    if name == "knit_validate_storyboard":
+        sb_path = _resolve_sb(args["storyboard_path"])
+        if not sb_path.exists():
+            return True, {"error": f"Storyboard not found: {sb_path}"}
+        sb = json.loads(sb_path.read_text(encoding="utf-8-sig"))
+        assets_dir = Path(sb.get("assets_dir", sb_path.parent / "assets"))
+        if not assets_dir.is_absolute():
+            assets_dir = (sb_path.parent / assets_dir).resolve()
+        errs, warns = rv.validate_storyboard(sb, assets_dir=assets_dir, strict=bool(args.get("strict", True)), base_dir=sb_path.parent)
+        return False, {"valid": not errs, "errors": errs, "warnings": warns}
+    if name == "knit_generate_images":
+        sb_path = _resolve_sb(args["storyboard_path"])
+        if not sb_path.exists():
+            return True, {"error": f"Storyboard not found: {sb_path}"}
+        sb = json.loads(sb_path.read_text(encoding="utf-8-sig"))
+        assets_dir = Path(sb.get("assets_dir", sb_path.parent / "assets"))
+        if not assets_dir.is_absolute():
+            assets_dir = (sb_path.parent / assets_dir).resolve()
+        res = gi.ensure_storyboard_images(
+            sb, assets_dir,
+            engine=args.get("engine", "auto"), model=args.get("model", "nano_banana_3"),
+            style=args.get("style"), video_preset=sb.get("preset"),
+            aspect=str(sb.get("aspect", "16:9")), match_tone=float(args.get("match_tone", 0.0)),
+            qa_continuity=bool(args.get("qa_continuity", True)), force=bool(args.get("force", False)),
+        )
+        return False, {"generated": res, "continuity_file": str(assets_dir / "continuity.json")}
+    if name == "knit_grade_image":
+        dst = cg.grade_image_file(args["input_path"], args["output_path"], profile=args.get("profile", "editorial_noir"), strength=float(args.get("strength", 1.0)))
+        return False, {"output_path": str(dst), "profile": args.get("profile", "editorial_noir")}
+    if name == "knit_render_video":
+        sb_path = _resolve_sb(args["storyboard_path"])
+        out_path = Path(args["output_path"]).resolve() if args.get("output_path") else sb_path.parent / "output.mp4"
+        cmd = [sys.executable, str(SCRIPT_DIR / "render_video.py"), str(sb_path), str(out_path)]
+        for flag, key in [
+            ("--preset", "preset"), ("--platform", "platform"), ("--color-grade", "color_grade"),
+            ("--narration-lang", "narration_lang"), ("--subtitle-lang", "subtitle_lang"),
+            ("--image-engine", "image_engine"), ("--tts-engine", "tts_engine"),
+        ]:
+            if args.get(key):
+                cmd.extend([flag, str(args[key])])
+        if args.get("match_tone"):
+            cmd.extend(["--match-tone", str(args["match_tone"])])
+        for flag, key in [("--qa-continuity", "qa_continuity"), ("--preview", "preview"), ("--safe-zones", "safe_zones")]:
+            if args.get(key):
+                cmd.append(flag)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        cache = out_path.parent / ".render_cache"
+        return proc.returncode != 0, {
+            "exit_code": proc.returncode,
+            "output_mp4": str(out_path) if out_path.exists() else None,
+            "srt": str(out_path.with_suffix(".srt")) if out_path.with_suffix(".srt").exists() else None,
+            "qa_sheet": str(cache / "qa_sheet.jpg") if (cache / "qa_sheet.jpg").exists() else None,
+            "stdout_tail": proc.stdout[-1200:],
+            "stderr_tail": proc.stderr[-1200:],
+        }
+    return True, {"error": f"Unknown tool: {name}"}
+
+
+def handle_message(msg: dict[str, Any]) -> dict[str, Any] | None:
+    mid = msg.get("id")
+    method = msg.get("method", "")
+    params = msg.get("params") or {}
+    if method.startswith("notifications/"):
+        return None
+    if method == "initialize":
+        return {
+            "jsonrpc": "2.0", "id": mid,
+            "result": {
+                "protocolVersion": PROTOCOL_VERSION,
+                "capabilities": {"tools": {}},
+                "serverInfo": SERVER_INFO,
+            },
+        }
+    if method == "ping":
+        return {"jsonrpc": "2.0", "id": mid, "result": {}}
+    if method == "tools/list":
+        return {"jsonrpc": "2.0", "id": mid, "result": {"tools": TOOLS}}
+    if method == "tools/call":
+        tname = str(params.get("name") or "")
+        targs = params.get("arguments") or {}
+        try:
+            is_err, payload = _handle_tool(tname, targs)
+        except Exception as e:
+            is_err, payload = True, {"error": str(e)}
+        return {
+            "jsonrpc": "2.0", "id": mid,
+            "result": {
+                "content": [{"type": "text", "text": json.dumps(payload, indent=2)}],
+                "isError": is_err,
+            },
+        }
+    if mid is None:
+        return None
+    return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"Method not found: {method}"}}
+
+
+def main() -> int:
+    for line in sys.stdin:
+        raw = line.strip()
+        if not raw:
+            continue
+        try:
+            msg = json.loads(raw)
+        except json.JSONDecodeError as e:
+            sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": str(e)}}) + "\n")
+            sys.stdout.flush()
+            continue
+        resp = handle_message(msg)
+        if resp is not None:
+            sys.stdout.write(json.dumps(resp) + "\n")
+            sys.stdout.flush()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

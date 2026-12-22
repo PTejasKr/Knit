@@ -1,6 +1,6 @@
 ---
 name: knit
-description: Use when turning a project, screenshots, photos, clips, or idea into a fast-paced narrated demo or explainer MP4 with preset styles, visual diagrams, and editorial transitions
+description: Use whenever the user asks for video generation, demo video, explainer video, product walkthrough, reel, YouTube Short, TikTok, animated presentation, student project demo, or Hindi/Hinglish/English narrated MP4 with preset styles, color grading, dynamic font pairing, Head-Tail visual continuity, diagrams, and editorial transitions
 ---
 
 # Knit

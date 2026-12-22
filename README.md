@@ -14,6 +14,12 @@ Instead of burning 10,000+ tokens writing React/Remotion/AE code, the agent writ
 
 ---
 
+## One-Prompt Agent Setup (Claude Code · Antigravity · Hermes · Codex)
+
+Paste this once to any agent with shell access so it installs Knit permanently and verifies dependencies:
+
+> *"Clone `https://github.com/PTejasKr/Knit.git`, run `install.ps1 -InstallDeps` (Windows) or `./install.sh --install-deps` (macOS/Linux), confirm `ffmpeg` and `ffprobe` are on `PATH`, and use the `knit` skill for any future demo/explainer video request."*
+
 ## Install
 
 Requires **Python 3.10+** and **`ffmpeg` / `ffprobe`** on `PATH`.
@@ -21,17 +27,22 @@ Requires **Python 3.10+** and **`ffmpeg` / `ffprobe`** on `PATH`.
 ```bash
 git clone https://github.com/PTejasKr/Knit.git
 cd Knit
-pip install -r requirements.txt
-# Optional:
-# pip install playwright     # for capture_ui.py recording & 3D orbit
-# pip install google-genai   # for Nano Banana / Imagen image generation
 
-# Windows (installs to ~/.claude, ~/.hermes, ~/.codex, ~/.agents)
-powershell -ExecutionPolicy Bypass -File install.ps1
+# Windows (installs to ~/.claude, ~/.gemini/config, ~/.hermes, ~/.codex, ~/.agents + checks deps)
+powershell -ExecutionPolicy Bypass -File install.ps1 -InstallDeps
 
 # macOS / Linux
-chmod +x install.sh && ./install.sh
+chmod +x install.sh && ./install.sh --install-deps
+
+# Optional extras:
+# pip install playwright     # live browser MP4 recording & 3D orbit capture
+# pip install google-genai   # Nano Banana / Imagen image generation
 ```
+
+Re-running `install.ps1` / `install.sh` **preserves your learned `custom_pairings`** inside `modules/fonts.json`.
+
+### Optional Native MCP Tool Server (Zero Extra Deps)
+For clients that prefer typed MCP tool calls (`knit_list_styles`, `knit_pair_font`, `knit_validate_storyboard`, `knit_generate_images`, `knit_grade_image`, `knit_render_video`), add [`mcp.json.example`](mcp.json.example) to your MCP client config pointing to `scripts/mcp_server.py`.
 
 ## Quick Start
 

@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "knit": {
+      "command": "python",
+      "args": ["<PATH_TO_KNIT>/scripts/mcp_server.py"]
+    }
+  }
+}
