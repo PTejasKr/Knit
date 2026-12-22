@@ -131,6 +131,11 @@ class TestRendererComponents(unittest.TestCase):
             "scenes": [{"type": "title_echo", "title": "No narration"}],
         })
         self.assertTrue(any("narration" in w.lower() for w in n_warns))
+        self.assertTrue(any("ASSET SLOT" in w for w in n_warns))
+        _, no_tts_warns = rv.validate_storyboard({
+            "scenes": [{"type": "stat_slam", "value": "10x", "narration": ""}],
+        }, check_narration=False)
+        self.assertTrue(any("narration" in w.lower() for w in no_tts_warns))
 
     def test_validate_missing_image_and_long_narration(self):
         with tempfile.TemporaryDirectory() as td:
@@ -357,6 +362,7 @@ class TestEndToEndCLI(unittest.TestCase):
 
 class TestFontPairingAndImageGen(unittest.TestCase):
     def test_font_module_and_dynamic_pairing(self):
+        from unittest.mock import patch
         import font_pairing as fp
         data = rv.load_module("fonts")
         self.assertIn("pairings", data)
@@ -371,10 +377,27 @@ class TestFontPairingAndImageGen(unittest.TestCase):
         self.assertFalse(bad)
         self.assertIn("compete", msg.lower())
 
-        spec = fp.synthesize_font_pair("Georgia+Calibri")
-        self.assertEqual(spec["technique"], "editorial_authority")
-        self.assertTrue(spec["matched_any"])
-        self.assertEqual(spec["warnings"], [])
+        def _fake_find(query, prefer_bold=True):
+            q = str(query).strip().lower()
+            if q == "georgia":
+                return {"family": "Georgia", "path": "/mock/Georgia.ttf", "source": "os"}
+            if q == "calibri":
+                return {"family": "Calibri", "path": "/mock/Calibri.ttf", "source": "os"}
+            return None
+
+        # Deterministic check independent of host OS fonts
+        with patch.object(fp, "find_font_file", side_effect=_fake_find):
+            spec = fp.synthesize_font_pair("Georgia+Calibri")
+            self.assertEqual(spec["technique"], "editorial_authority")
+            self.assertTrue(spec["matched_any"])
+            self.assertEqual(spec["warnings"], [])
+
+        # Missing-font fallback must report warnings cleanly instead of crashing
+        with patch.object(fp, "find_font_file", return_value=None):
+            fb = fp.synthesize_font_pair("Georgia+Calibri")
+            self.assertFalse(fb["matched_any"])
+            self.assertEqual(fb["_origin"], "fallback")
+            self.assertTrue(fb["warnings"])
 
     def test_image_gen_delta_prompt_and_head_tail_qa(self):
         import generate_images as gi

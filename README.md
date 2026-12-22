@@ -107,6 +107,21 @@ python "<SKILL_DIR>/scripts/render_video.py" ./my_demo
 - [`references/capture_guide.md`](references/capture_guide.md) — Live UI & 3D orbit capture (Browser MCP friendly)
 - [`references/presets_guide.md`](references/presets_guide.md) — Video presets & intake guide
 
+## Network, API Keys & Privacy
+
+Some optional backends send prompts, text, or reference images to external services:
+
+- **`scripts/generate_images.py`:** Reads `GEMINI_API_KEY` / `GOOGLE_API_KEY` (Google Gemini Nano Banana / Imagen via `google-genai`) or `FAL_KEY` (sends prompts and any reference images to `https://fal.run/<model_id>`). `--engine wikimedia` queries Wikimedia Commons. In `--engine auto`, Knit picks Gemini if a Gemini key is set, else Fal if `FAL_KEY` is set, else the local offline `procedural` renderer. Pass `--image-engine procedural` (or unset keys) to keep image generation 100% local. Remote backends require your own API keys and internet access.
+- **Narration (`edge-tts`):** Default `--tts-engine auto` sends narration text to Microsoft's speech service over the internet, falling back to local OS speech (Windows SAPI, macOS `say`, Linux `espeak-ng`/`espeak`) if unreachable. Pass `--tts-engine offline` or `--no-tts` to stay offline.
+
+## Known Behavior & Limitations
+
+- **Missing or empty narration (warns, exits `0`):** Scenes without a `narration` key or with `narration: ""` emit a warning even under `--no-tts`, and render as a silent hold so intentional visual beat cards keep working.
+- **Draft `ASSET SLOT` placeholders (warns, exits `0`):** Media-backed scenes (`title_echo`, `halftone_dossier`, `article_highlight`, `marquee_focus`, `media_showcase`) with no `image`, `clip`, `image_prompt`, or `visual` emit a warning and render an `ASSET SLOT / place in assets/` placeholder graphic so draft layouts can be previewed without failing. (A *referenced* image/clip that is missing or corrupt fails loudly with exit code `3` unless `--allow-placeholders` is passed.)
+- **Long narration (warns, exits `0`):** Over 65 words in one scene or 220 words total prints a warning with the estimated runtime (~150 WPM) while still completing. Set `"max_duration": <seconds>` in `storyboard.json` to turn overruns into a hard validation error.
+- **Hindi / Devanagari text & highlights:** `Noto Sans Devanagari` is bundled for glyph coverage (no `?` tofu boxes). Complex conjunct and *matra* shaping requires Pillow built with `libraqm` / HarfBuzz (`PIL.features.check("raqm")`); when unavailable, Knit emits a warning. Note that `article_highlight` strips Devanagari dandas (`।`, `॥`) when matching highlight words, and burned-in captions use **karaoke word-by-word highlighting** (so only the currently spoken word sits inside the active pill — a neighboring word like `है।` naturally sits outside `परीक्षण`'s pill).
+- **Platform TTS untested paths:** The Linux `espeak-ng`/`espeak` fallback and remote `generate_images.py` backends (`nano_banana`, `imagen`, `fal`) were not exercised in offline/keyless test runs.
+
 ## Tests
 
 ```bash

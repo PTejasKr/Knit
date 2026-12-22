@@ -1434,17 +1434,24 @@ class Renderer:
         ov = Image.new("RGBA", (self.w, self.h), (0, 0, 0, 0))
         d = ImageDraw.Draw(ov)
         fnt_px = int(33 * self.s * (1.42 if (self.is_vertical and self.wiggle_amp > 0) else 1.0))
-        fnt = pick_font_for_text(get_font("body", fnt_px), " ".join(c["word"] for c in chunk))
+        chunk_text = " ".join(c["word"] for c in chunk)
+        fnt = pick_font_for_text(get_font("body", fnt_px), chunk_text)
         space = int(15 * self.s)
-        widths = [d.textlength(c["word"], font=fnt) for c in chunk]
+
+        def _word_w(word: str, font_obj: ImageFont.FreeTypeFont) -> float:
+            tl = d.textlength(word, font=font_obj)
+            bb = d.textbbox((0, 0), word, font=font_obj)
+            return max(tl, float(bb[2] - bb[0]))
+
+        widths = [_word_w(c["word"], fnt) for c in chunk]
         total_w = sum(widths) + space * (len(chunk) - 1)
         # Dynamic width guard derived directly from active layout safe zone!
         max_w = int(self.w * float(self.layout.get("caption_max_w", 0.76)))
         if total_w > max_w and total_w > 0:
             scale = max_w / total_w
-            fnt = get_font("body", max(18, int(fnt_px * scale)))
+            fnt = pick_font_for_text(get_font("body", max(18, int(fnt_px * scale))), chunk_text)
             space = int(space * scale)
-            widths = [d.textlength(c["word"], font=fnt) for c in chunk]
+            widths = [_word_w(c["word"], fnt) for c in chunk]
             total_w = sum(widths) + space * (len(chunk) - 1)
 
         cap_y_frac = float((scene or {}).get("caption_y", self.layout.get("caption_y", 0.835)))
@@ -1615,7 +1622,7 @@ class Renderer:
         highlight_words = (sc.get("highlight") or headline.split()[0:3])
         if isinstance(highlight_words, str):
             highlight_words = highlight_words.split()
-        hl_set = {w.lower().strip(".,?!:") for w in highlight_words}
+        hl_set = {w.lower().strip(".,?!:\u0964\u0965") for w in highlight_words}
         source = sc.get("source") or "PROJECT REPORT • LIVE DEMO"
         meta = sc.get("subtitle") or "Key finding verified from real production screenshots"
 
@@ -1640,15 +1647,16 @@ class Renderer:
             y_off = int((1.0 - lp) * 18 * self.s)
             cx = margin_x
             for wd in ln.split():
-                ww = d.textlength(wd + " ", font=f_hl)
-                if wd.lower().strip(".,?!:") in hl_set:
-                    bar_w = int((ww - int(6 * self.s)) * sweep)
+                ww = d.textlength(wd, font=f_hl)
+                adv = d.textlength(wd + " ", font=f_hl)
+                if wd.lower().strip(".,?!:\u0964\u0965") in hl_set:
+                    bar_w = int(ww * sweep)
                     if bar_w > 4:
                         d.rounded_rectangle([cx - int(5 * self.s), hy + int(8 * self.s) + y_off,
-                                             cx + bar_w, hy + int(68 * self.s) + y_off],
+                                             cx + bar_w + int(5 * self.s), hy + int(68 * self.s) + y_off],
                                             radius=int(7 * self.s), fill=hl_col)
                 d.text((cx, hy + y_off), wd, font=f_hl, fill=PALETTE["ink"])
-                cx += ww
+                cx += adv
             hy += int(74 * self.s)
         d.text((margin_x, hy + int(10 * self.s)), meta, font=f_meta, fill=(90, 95, 105))
 
@@ -2490,8 +2498,9 @@ def validate_storyboard(sb: Any, assets_dir: Path | None = None,
         narr_str = narr.strip() if isinstance(narr, str) else ""
         if narr is not None and not isinstance(narr, str):
             errors.append(f"Scene {i}: 'narration' must be a string.")
-        elif check_narration and not narr_str:
-            warns.append(f"Scene {i}: missing or empty 'narration' (will render a silent hold).")
+        elif not narr_str:
+            suffix = "will render a silent hold" if check_narration else "silent hold; --no-tts active"
+            warns.append(f"Scene {i}: missing or empty 'narration' ({suffix}).")
         wc = len(narr_str.split())
         total_words += wc
         if wc > 65:
@@ -2521,8 +2530,16 @@ def validate_storyboard(sb: Any, assets_dir: Path | None = None,
                 elif has_devanagari(val) and not _has_raqm():
                     warns.append(f"Scene {i}: '{tk}' contains Devanagari text — glyphs load via NotoSansDevanagari-Bold, but Pillow lacks HarfBuzz/libraqm so conjuncts/matras may mis-order.")
 
-        if assets_dir is not None and not (sc.get("image_prompt") or isinstance(sc.get("visual"), dict)):
-            for ref in _collect_media_refs(sc):
+        has_gen_spec = bool(sc.get("image_prompt") or isinstance(sc.get("visual"), dict))
+        media_refs = _collect_media_refs(sc)
+        st_name = sc.get("type")
+        if st_name in ("title_echo", "halftone_dossier", "article_highlight", "marquee_focus", "media_showcase") and not media_refs and not has_gen_spec:
+            warns.append(
+                f"Scene {i} ({st_name}): no 'image', 'clip', or 'image_prompt' set "
+                "(will render an 'ASSET SLOT' placeholder graphic unless intended)."
+            )
+        if assets_dir is not None and not has_gen_spec:
+            for ref in media_refs:
                 p = Path(ref) if Path(ref).is_absolute() else (assets_dir / ref)
                 bad = _check_media_file(p)
                 if bad:
