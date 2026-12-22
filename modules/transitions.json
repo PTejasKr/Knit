@@ -1,0 +1,15 @@
+{
+  "cut":          {"sec": 0.00, "style": "hard",      "sfx": "none"},
+  "fade":         {"sec": 0.32, "style": "smooth",    "sfx": "none"},
+  "flash_white":  {"sec": 0.16, "style": "kinetic",   "sfx": "tick"},
+  "split_invert": {"sec": 0.25, "style": "editorial", "sfx": "whoosh"},
+  "glitch_invert":{"sec": 0.25, "style": "kinetic",   "sfx": "glitch"},
+  "torn_wipe":    {"sec": 0.38, "style": "editorial", "sfx": "rip"},
+  "ink_splatter": {"sec": 0.42, "style": "kinetic",   "sfx": "whoosh"},
+  "stretch_cut":  {"sec": 0.25, "style": "kinetic",   "sfx": "whoosh"},
+  "whip_left":    {"sec": 0.33, "style": "kinetic",   "sfx": "whoosh_l"},
+  "whip_right":   {"sec": 0.33, "style": "kinetic",   "sfx": "whoosh_r"},
+  "push_left":    {"sec": 0.34, "style": "smooth",    "sfx": "whoosh_l"},
+  "push_up":      {"sec": 0.34, "style": "smooth",    "sfx": "whoosh"},
+  "zoom_blur":    {"sec": 0.34, "style": "smooth",    "sfx": "whoosh"}
+}

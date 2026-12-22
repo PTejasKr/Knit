@@ -1,0 +1,21 @@
+{
+  "compare_cards": {
+    "max_cards": 3,
+    "gap_px_1080": 28,
+    "inactive_dim": 0.36,
+    "active_dim": 0.56,
+    "default_shape": "rect",
+    "vertical_stack": true
+  },
+  "tile_slam": {
+    "cols": 4,
+    "rows": 3,
+    "dim": 0.62,
+    "elastic_scale_y": 2.5
+  },
+  "diagram_flow": {
+    "max_nodes": 5,
+    "default_shapes": ["circle", "hex", "wafer", "arch", "diamond"],
+    "arrow_tuck_behind": true
+  }
+}

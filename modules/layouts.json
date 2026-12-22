@@ -1,0 +1,61 @@
+{
+  "aliases": {
+    "horizontal": "16:9",
+    "landscape": "16:9",
+    "vertical": "9:16",
+    "portrait": "9:16",
+    "feed": "4:5",
+    "square": "1:1"
+  },
+  "formats": {
+    "16:9": {
+      "label": "Landscape / Horizontal (YouTube, X, LinkedIn)",
+      "width": 1920, "height": 1080,
+      "preview_width": 960, "preview_height": 540,
+      "safe_box": {"left": 0.10, "right": 0.90, "top": 0.10, "bottom": 0.87},
+      "title_zone": {"x": 0.105, "y": 0.26, "w": 0.39},
+      "hero_zone": {"cx": 0.70, "cy": 0.46, "w": 0.30, "h": 0.54},
+      "caption_y": 0.835,
+      "caption_max_w": 0.76,
+      "caption_center_x": 0.50,
+      "notes": "Keep bottom-right corner clear for player controls/skip UI."
+    },
+    "9:16": {
+      "label": "Portrait / Vertical (TikTok, Reels, Shorts universal)",
+      "width": 1080, "height": 1920,
+      "preview_width": 540, "preview_height": 960,
+      "safe_box": {"left": 0.11, "right": 0.72, "top": 0.15, "bottom": 0.65},
+      "title_zone": {"x": 0.11, "y": 0.17, "w": 0.62},
+      "hero_zone": {"cx": 0.42, "cy": 0.42, "w": 0.58, "h": 0.26},
+      "caption_y": 0.585,
+      "caption_max_w": 0.58,
+      "caption_center_x": 0.42,
+      "grid_crop_margin_y": 0.125,
+      "notes": "Clears top 288px, bottom 672px (handle/desc/CTA), and right 300px action rail. Hero survives 3:4 IG grid crop."
+    },
+    "4:5": {
+      "label": "Portrait Feed (IG, FB, LinkedIn)",
+      "width": 1080, "height": 1350,
+      "preview_width": 540, "preview_height": 675,
+      "safe_box": {"left": 0.08, "right": 0.92, "top": 0.08, "bottom": 0.88},
+      "title_zone": {"x": 0.09, "y": 0.12, "w": 0.82},
+      "hero_zone": {"cx": 0.50, "cy": 0.48, "w": 0.74, "h": 0.42},
+      "caption_y": 0.80,
+      "caption_max_w": 0.78,
+      "caption_center_x": 0.50,
+      "notes": "Generous mobile feed footprint; keep text inside central 84% column."
+    },
+    "1:1": {
+      "label": "Square (Feeds, Carousels)",
+      "width": 1080, "height": 1080,
+      "preview_width": 540, "preview_height": 540,
+      "safe_box": {"left": 0.08, "right": 0.92, "top": 0.08, "bottom": 0.88},
+      "title_zone": {"x": 0.09, "y": 0.12, "w": 0.82},
+      "hero_zone": {"cx": 0.50, "cy": 0.48, "w": 0.72, "h": 0.44},
+      "caption_y": 0.80,
+      "caption_max_w": 0.78,
+      "caption_center_x": 0.50,
+      "notes": "Dead-center framing ideal for cross-posted carousels."
+    }
+  }
+}

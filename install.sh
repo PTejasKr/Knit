@@ -17,6 +17,7 @@ do
   cp -r "$SRC/examples" "$DEST/examples"
   [ -d "$SRC/fonts" ] && cp -r "$SRC/fonts" "$DEST/fonts"
   [ -d "$SRC/presets" ] && cp -r "$SRC/presets" "$DEST/presets"
+  [ -d "$SRC/modules" ] && cp -r "$SRC/modules" "$DEST/modules"
   echo "Installed Knit -> $DEST"
 done
 echo "Done. Dependencies: pip install -r requirements.txt (+ ffmpeg on PATH)"

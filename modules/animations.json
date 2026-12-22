@@ -1,0 +1,19 @@
+{
+  "springs": {
+    "snappy": {"damping": 0.72, "freq": 10.5},
+    "smooth": {"damping": 0.95, "freq": 8.0},
+    "bouncy": {"damping": 0.52, "freq": 12.5}
+  },
+  "text_transfer": {
+    "masked_rise_stagger_s": 0.075,
+    "masked_rise_dur_s": 0.42,
+    "subtitle_delay_s": 0.18,
+    "caption_pop_lift_px": 3
+  },
+  "modes": {
+    "clean": {"wiggle_deg": 0.0, "wiggle_dy": 0, "sudden_breaks": false, "ken_burns": 0.04},
+    "business": {"wiggle_deg": 0.0, "wiggle_dy": 0, "sudden_breaks": false, "ken_burns": 0.03},
+    "impact": {"wiggle_deg": 0.0, "wiggle_dy": 0, "sudden_breaks": false, "ken_burns": 0.07},
+    "funky": {"wiggle_deg": 1.15, "wiggle_dy": 5, "sudden_breaks": true, "break_zoom": 1.10, "ken_burns": 0.09}
+  }
+}

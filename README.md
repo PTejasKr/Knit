@@ -57,7 +57,8 @@ Flags: `--preview` (fast 540p draft), `--no-tts` (silent timing check), `--no-sf
 
 ## Features
 
-- **4 Modular Video Presets (`presets/`):** `minimal` (clean, airy, lesser text), `funky` (tall punchy type, micro-wiggle, sudden freeze/zoom breaks), `high_impact` (dark editorial slams, torn/halftone cutouts), `business` (executive framing, measured tone, zero gimmicks) — ask-first intake saves tokens
+- **4 Modular Video Presets (`presets/`) & 5 Addressable Modules (`modules/`):** `minimal`, `funky`, `high_impact`, `business` presets backed by editable `modules/layouts.json`, `animations.json`, `backdrops.json`, `transitions.json`, and `carousels.json` — tweak any rule even after rendering
+- **Aspect-Ratio-First Safe Zones:** Asks **landscape (`16:9`) / portrait (`9:16`) / `4:5` / `1:1`** first; enforces universal TikTok/Reels/Shorts safe box (`x:120–780, y:288–1248` with dialogue at `y=0.585`) plus `--preview --safe-zones` debug guides (auto-stripped on final export!)
 - **11 Scene Templates & 12 Transitions:** `title_echo`, `halftone_dossier`, `article_highlight`, `marquee_focus`, `stat_slam`, `diagram_flow`, `diagram_rays`, `compare_cards`, `tile_slam`, `scramble_text`, `media_showcase` · `split_invert`, `torn_wipe`, `push_left`, `push_up`, `zoom_blur`, `glitch_invert`, `ink_splatter`, `stretch_cut`, `whip_left`, `whip_right`, `flash_white`, `fade` (+ `cut`)
 - **Platform Exports & Broadcast Delivery:** `--platform youtube|reel|tiktok|x|web`, optional `--hw` GPU encode, explicit **BT.709** color tags, `16:9`/`9:16`/`1:1`/`4:5`, sequential clip reader with `"clip_start"`/`"clip_end"` trimming, **stereo 48 kHz** mix + **two-pass `loudnorm`** (−16 LUFS), and auto **`.srt` sidecar** export
 - **Bundled Poster Font Pairings (SIL OFL):** `swiss`, `editorial`, `brutalist` (`Space Grotesk`, `Anton`, `Inter`, `Playfair Display`, `Bebas Neue`, `Syne`, `JetBrains Mono`, `Space Mono`, `UnifrakturMaguntia`)

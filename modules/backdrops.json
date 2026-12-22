@@ -1,0 +1,7 @@
+{
+  "dark":      {"rgb": [8, 9, 12],     "grid": false, "paper_texture": false, "vignette": 0.45, "grain": true},
+  "blueprint": {"rgb": [10, 15, 23],   "grid": true,  "grid_line": [24, 34, 48], "paper_texture": false, "vignette": 0.42, "grain": true},
+  "paper":     {"rgb": [236, 233, 226],"grid": true,  "grid_line": [210, 206, 196], "paper_texture": true, "vignette": 0.18, "grain": true},
+  "slate":     {"rgb": [15, 23, 42],   "grid": true,  "grid_line": [30, 41, 59], "paper_texture": false, "vignette": 0.25, "grain": false},
+  "cream":     {"rgb": [244, 240, 232],"grid": false, "paper_texture": true, "vignette": 0.12, "grain": false}
+}

@@ -876,6 +876,69 @@ def synthesize_scene_audio(scenes: list[dict], work_dir: Path, voice: str, rate:
 # ---------------------------------------------------------------------------
 # Procedural SFX + ambient documentary bed
 # ---------------------------------------------------------------------------
+MODULES_DIR = Path(__file__).resolve().parent.parent / "modules"
+
+
+def load_module(name: str) -> dict[str, Any]:
+    """Load an addressable Knit module from modules/<name>.json."""
+    p = MODULES_DIR / f"{name}.json"
+    if p.exists():
+        try:
+            return json.loads(p.read_text(encoding="utf-8-sig"))
+        except Exception:
+            pass
+    return {}
+
+
+LAYOUTS_MOD = load_module("layouts")
+ANIMATIONS_MOD = load_module("animations")
+BACKDROPS_MOD = load_module("backdrops")
+TRANSITIONS_MOD = load_module("transitions")
+CAROUSELS_MOD = load_module("carousels")
+
+
+def resolve_aspect(raw: str | None) -> str:
+    s = str(raw or "16:9").strip().lower()
+    aliases = LAYOUTS_MOD.get("aliases") or {
+        "horizontal": "16:9", "landscape": "16:9",
+        "vertical": "9:16", "portrait": "9:16",
+        "feed": "4:5", "square": "1:1",
+    }
+    return aliases.get(s, s if s in ("16:9", "9:16", "4:5", "1:1") else "16:9")
+
+
+def get_layout(aspect: str) -> dict[str, Any]:
+    fmts = LAYOUTS_MOD.get("formats") or {}
+    return fmts.get(aspect) or fmts.get("16:9") or {
+        "safe_box": {"left": 0.10, "right": 0.90, "top": 0.10, "bottom": 0.87},
+        "caption_y": 0.835, "caption_max_w": 0.76, "caption_center_x": 0.50,
+    }
+
+
+def draw_safe_zone_overlay(frame: np.ndarray, layout: dict[str, Any]) -> np.ndarray:
+    """Preview-only debug overlay marking UI danger zones & universal safe box."""
+    h, w, _ = frame.shape
+    sb = layout.get("safe_box", {"left": 0.10, "right": 0.90, "top": 0.10, "bottom": 0.87})
+    x1, x2 = int(w * sb["left"]), int(w * sb["right"])
+    y1, y2 = int(h * sb["top"]), int(h * sb["bottom"])
+    img = Image.fromarray(frame).convert("RGBA")
+    ov = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    d = ImageDraw.Draw(ov)
+    # Translucent red wash over blocked platform UI zones
+    d.rectangle([0, 0, w, y1], fill=(220, 40, 50, 58))
+    d.rectangle([0, y2, w, h], fill=(220, 40, 50, 58))
+    d.rectangle([0, y1, x1, y2], fill=(220, 40, 50, 58))
+    d.rectangle([x2, y1, w, y2], fill=(220, 40, 50, 58))
+    # Bright green safe box + dialogue anchor guide
+    d.rectangle([x1, y1, x2, y2], outline=(118, 255, 80, 220), width=3)
+    cy = int(h * layout.get("caption_y", 0.835))
+    d.line([(x1, cy), (x2, cy)], fill=(255, 224, 48, 200), width=2)
+    f = get_font("mono", max(14, int(min(w, h) * 0.02)))
+    d.text((x1 + 10, y1 + 8), "SAFE BOX", fill=(118, 255, 80, 240), font=f)
+    d.text((x1 + 10, cy - max(18, int(min(w, h) * 0.026))), "DIALOGUE ZONE", fill=(255, 224, 48, 240), font=f)
+    return np.asarray(Image.alpha_composite(img, ov).convert("RGB"), dtype=np.uint8)
+
+
 PRESETS_DIR = Path(__file__).resolve().parent.parent / "presets"
 
 PLATFORM_EXPORTS: dict[str, dict[str, Any]] = {
@@ -1078,13 +1141,16 @@ def build_audio_track(out_wav: Path, total_dur: float, scene_starts: list[float]
 # ---------------------------------------------------------------------------
 class Renderer:
     def __init__(self, w: int, h: int, fps: int, assets: AssetCache, global_accent: str = "green",
-                 preset: dict[str, Any] | None = None):
+                 preset: dict[str, Any] | None = None, layout: dict[str, Any] | None = None,
+                 show_safe_zones: bool = False):
         self.w = w
         self.h = h
         self.fps = fps
         self.assets = assets
         self.global_accent = global_accent
         self.preset = preset or {}
+        self.layout = layout or get_layout("9:16" if h > w else "16:9")
+        self.show_safe_zones = show_safe_zones
         self.s = min(w / 1920.0, h / 1080.0)  # Scale factor relative to 1080p
         self.is_vertical = h > w
         vig_strength = float(self.preset.get("vignette", 0.45))
@@ -1152,12 +1218,14 @@ class Renderer:
                                    borderMode=cv2.BORDER_REFLECT_101)
 
         if show_captions and words and stype not in ("scramble_text",):
-            frame = self._overlay_captions(frame, words, t, accent)
+            frame = self._overlay_captions(frame, words, t, accent, scene=sc)
+        if self.show_safe_zones:
+            frame = draw_safe_zone_overlay(frame, self.layout)
         return frame
 
     def _overlay_captions(self, frame: np.ndarray, words: list[dict], t: float,
-                          accent: tuple[int, int, int]) -> np.ndarray:
-        # Balanced, time-paced caption pages (no lonely 1-word orphans, safe bottom margin!)
+                          accent: tuple[int, int, int], scene: dict | None = None) -> np.ndarray:
+        # Balanced, time-paced caption pages driven by modules/layouts.json (+ per-scene caption_y override!)
         active_idx = 0
         for i, wd in enumerate(words):
             if t >= wd["start"] - 0.04:
@@ -1177,8 +1245,8 @@ class Renderer:
         space = int(15 * self.s)
         widths = [d.textlength(c["word"], font=fnt) for c in chunk]
         total_w = sum(widths) + space * (len(chunk) - 1)
-        # Dynamic width guard so long words never clip past safe margins
-        max_w = int(self.w * 0.80)
+        # Dynamic width guard derived directly from active layout safe zone!
+        max_w = int(self.w * float(self.layout.get("caption_max_w", 0.76)))
         if total_w > max_w and total_w > 0:
             scale = max_w / total_w
             fnt = get_font("body", max(18, int(fnt_px * scale)))
@@ -1186,10 +1254,15 @@ class Renderer:
             widths = [d.textlength(c["word"], font=fnt) for c in chunk]
             total_w = sum(widths) + space * (len(chunk) - 1)
 
-        y = int(self.h * (0.855 if not self.is_vertical else 0.795))
-        box_h = int(46 * self.s)
-        x = int((self.w - total_w) / 2)
+        cap_y_frac = float((scene or {}).get("caption_y", self.layout.get("caption_y", 0.835)))
+        cap_cx_frac = float((scene or {}).get("caption_x", self.layout.get("caption_center_x", 0.50)))
+        y = int(self.h * cap_y_frac)
+        box_h = int(46 * self.s * (1.18 if self.is_vertical else 1.0))
+        x = int(self.w * cap_cx_frac - total_w / 2)
+        # Clamp pill inside safe left/right bounds
+        sb = self.layout.get("safe_box", {"left": 0.08, "right": 0.92})
         pad_x, pad_y = int(20 * self.s), int(10 * self.s)
+        x = max(int(self.w * sb["left"]) + pad_x, min(int(self.w * sb["right"]) - total_w - pad_x, x))
         # Subtle contact shadow + translucent editorial pill backdrop
         d.rounded_rectangle([x - pad_x + 2, y - pad_y + 4, x + total_w + pad_x + 2, y + box_h + pad_y + 4],
                             radius=int(12 * self.s), fill=(0, 0, 0, 95))
@@ -1222,10 +1295,11 @@ class Renderer:
         d.line([(pad, pad), (pad + int(36 * self.s), pad)], fill=(65, 72, 84, 255), width=2)
         d.line([(pad, pad), (pad, pad + int(36 * self.s))], fill=(65, 72, 84, 255), width=2)
 
-        # Right stacked stroke-echo shaped cutout (drawn FIRST so title is NEVER buried!)
+        # Right/mid stacked stroke-echo shaped cutout — driven by modules/layouts.json safe zones!
+        hz = self.layout.get("hero_zone", {"cx": 0.72, "cy": 0.46, "w": 0.34, "h": 0.56})
         shape = sc.get("shape", "arch")
-        hw = int(self.w * (0.31 if not self.is_vertical else 0.64))
-        hh = int(self.h * (0.58 if not self.is_vertical else 0.38))
+        hw = int(self.w * (float(hz["w"]) if not self.is_vertical else float(hz["w"]) * 0.90))
+        hh = int(self.h * (float(hz["h"]) if not self.is_vertical else float(hz["h"]) * 0.92))
         if shape in ("circle", "hex", "diamond", "octagon"):
             side = min(hw, hh)
             hw, hh = side, side
@@ -1247,9 +1321,9 @@ class Renderer:
         echo_near = self._cached(("echo_sh_1", sc.get("image"), hw, hh, shape), lambda: _build_echo(0.55))
         echo_far = self._cached(("echo_sh_2", sc.get("image"), hw, hh, shape), lambda: _build_echo(0.32))
 
-        # Anchor cleanly in right half so echoes never intrude behind the headline!
-        anchor_x = int(self.w * (0.60 if not self.is_vertical else 0.18))
-        anchor_y = int(self.h * (0.16 if not self.is_vertical else 0.40))
+        # Anchor inside layout hero_zone (survives 9:16 right rail + bottom CTA + IG 3:4 grid crop!)
+        anchor_x = int(self.w * float(hz["cx"]) - card.width / 2)
+        anchor_y = int(self.h * float(hz["cy"]) - card.height / 2)
         slide = ease_out_expo(min(1.0, t / 0.65))
         drift = int(p * 14 * self.s)
         for k in range(3, 0, -1):
@@ -1269,15 +1343,16 @@ class Renderer:
             draw_marquee_box(d, (bx1, by1, bx2, by2), color=PALETTE["red"], width=max(2, int(3 * self.s)),
                              handle=int(5 * self.s), corner_tag=PALETTE["red"])
 
-        # Left display title drawn LAST (ALWAYS 100% visible on top!)
+        # Display title drawn LAST (ALWAYS 100% visible on top, anchored via modules/layouts.json!)
+        tz = self.layout.get("title_zone", {"x": 0.075, "y": 0.24, "w": 0.42})
         title = sc.get("title", "DEMO")
         sub = sc.get("subtitle", "")
         f_big = get_font("display", int(126 * self.s * (1.45 if (self.is_vertical and self.wiggle_amp > 0) else 1.0)))
-        f_sub = get_font("mono", int(26 * self.s))
-        left_x = int(self.w * 0.075)
-        lines = wrap_text(d, title, f_big, int(self.w * (0.42 if not self.is_vertical else 0.84)))
-        ty = int(self.h * (0.29 if not self.is_vertical else 0.13))
-        line_h = int(126 * self.s)
+        f_sub = get_font("mono", int(26 * self.s * (1.15 if self.is_vertical else 1.0)))
+        left_x = int(self.w * float(tz["x"]))
+        lines = wrap_text(d, title, f_big, int(self.w * float(tz["w"])))
+        ty = int(self.h * float(tz["y"]))
+        line_h = int((126 if not self.is_vertical else 108) * self.s * (1.35 if (self.is_vertical and self.wiggle_amp > 0) else 1.0))
         draw_masked_lines(img, lines, left_x, ty, line_h, f_big, PALETTE["white"],
                           t=t, start=0.04, stagger=0.08, dur=0.48, max_lines=3)
         if sub:
@@ -2097,6 +2172,7 @@ def main() -> int:
     ap.add_argument("--platform", choices=list(PLATFORM_EXPORTS.keys()), default="youtube",
                     help="Export target preset (youtube | reel | tiktok | x | web)")
     ap.add_argument("--hw", action="store_true", help="Auto-use GPU H.264 encoder if available")
+    ap.add_argument("--safe-zones", action="store_true", help="Draw UI safe-zone guides (preview only!)")
     ap.add_argument("--preview", action="store_true", help="Fast half-res preview")
     ap.add_argument("--no-tts", action="store_true", help="Skip edge-tts narration")
     ap.add_argument("--no-sfx", action="store_true", help="Skip procedural SFX/ambient bed")
@@ -2119,15 +2195,15 @@ def main() -> int:
     if preset:
         print(f"Preset: {preset.get('label', preset_name)} ({preset_name})", flush=True)
 
-    aspect = sb.get("aspect") or preset.get("aspect", "16:9")
-    if aspect == "9:16":
-        w, h = (540, 960) if args.preview else (1080, 1920)
-    elif aspect == "1:1":
-        w, h = (540, 540) if args.preview else (1080, 1080)
-    elif aspect == "4:5":
-        w, h = (540, 675) if args.preview else (1080, 1350)
+    aspect = resolve_aspect(sb.get("aspect") or preset.get("aspect", "16:9"))
+    layout = get_layout(aspect)
+    if args.preview:
+        w = int(layout.get("preview_width", 960))
+        h = int(layout.get("preview_height", 540))
     else:
-        w, h = (960, 540) if args.preview else (1920, 1080)
+        w = int(layout.get("width", 1920))
+        h = int(layout.get("height", 1080))
+    print(f"Format: {aspect} ({layout.get('label', aspect)}) -> {w}x{h}", flush=True)
     fps = int(sb.get("fps") or preset.get("fps", 30))
     voice = sb.get("voice", "en-US-AndrewMultilingualNeural")
     rate = sb.get("voice_rate", "+8%")
@@ -2252,7 +2328,8 @@ def main() -> int:
         str(out_path),
     ]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
-    renderer = Renderer(w, h, fps, AssetCache(assets_dir), global_accent=accent, preset=preset)
+    renderer = Renderer(w, h, fps, AssetCache(assets_dir), global_accent=accent, preset=preset,
+                        layout=layout, show_safe_zones=bool(args.safe_zones and args.preview))
 
     print(f"Rendering {len(scenes)} scenes [{args.platform}/{hw_enc or 'libx264'}] {w}x{h} @ {fps}fps -> {out_path.name}", flush=True)
     prev_tail: np.ndarray | None = None

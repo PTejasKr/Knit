@@ -9,16 +9,28 @@ Generates **30 fps (or 60 fps) BT.709 stereo H.264 MP4** demo/explainer videos u
 
 `<SKILL_DIR>` is the directory containing this `SKILL.md` (use `python3` if `python` isn't mapped on macOS/Linux).
 
-## Step 0 — Ask First (Save Tokens, Hit the Right Vibe)
+## Step 0 — Ask Aspect Ratio FIRST (Save Tokens, Hit the Right Format)
 
-If the user hasn't already chosen a style/source/platform, ask **one concise question** before generating:
-1. **Preset** (`presets/*.json`, see `references/presets_guide.md`):
-   - `minimal` — clean airy motion, lesser text, calm tone
-   - `funky` — tall punchy fonts, micro-wiggle, fast whips, sudden zoom-break punches (defaults 9:16)
-   - `high_impact` — dark editorial slams, halftone & torn-paper cutouts, glitch/split-invert wipes
-   - `business` — executive slate/blue framing, measured authority, zero gimmicks
-2. **Media source:** project folder / Browser MCP / 3D orbit / free CC web images (`fetch_images.py`)
-3. **Platform:** `youtube` · `reel` · `tiktok` · `x` · `web`
+Before generating, ask **one concise question** with **Aspect Ratio first and foremost**:
+1. **Aspect Ratio (ask first!):**
+   - `landscape` / `horizontal` (`16:9` — YouTube, X, LinkedIn)
+   - `portrait` / `vertical` (`9:16` — TikTok, Reels, Shorts universal safe box `x:120–780, y:288–1248`)
+   - `feed` (`4:5` — IG/FB/LinkedIn feed) · `square` (`1:1`)
+2. **Preset** (`presets/*.json`, see `references/presets_guide.md`): `minimal` · `funky` · `high_impact` · `business`
+3. **Media source:** project folder / Browser MCP / 3D orbit / free CC web images (`fetch_images.py`)
+4. **Platform export:** `youtube` · `reel` · `tiktok` · `x` · `web`
+
+## Addressable Modules (`modules/*.json` — edit anytime, even after generation)
+
+| Module | Controls |
+|---|---|
+| `modules/layouts.json` | Safe boxes, title/hero/dialogue placement for `16:9`, `9:16`, `4:5`, `1:1` (aliases: `landscape`/`horizontal`/`portrait`/`vertical`/`feed`/`square`) |
+| `modules/animations.json` | Spring curves, masked-line stagger, wiggle & sudden-break modes |
+| `modules/backdrops.json` | `dark`, `blueprint`, `paper`, `slate`, `cream` (grid, fiber texture, vignette, grain) |
+| `modules/transitions.json` | All 12 transitions + `cut` durations, style tags, and SFX mapping |
+| `modules/carousels.json` | `compare_cards`, `tile_slam`, and `diagram_flow` spacing, shapes, and dimming |
+
+**Rule override & handover:** Always follow the chosen format's module rules by default. If visual QA (`.render_cache/qa_sheet.jpg` or `--preview --safe-zones`) shows a subject sitting oddly or clipped, override just that scene (`caption_y`, `caption_x`, `focus_x`, `focus_y`, `shape`). **Always run a clean final render (never `--safe-zones`) and hand over the finalized MP4 path, resolution, fps, duration, size, and `.srt` sidecar.**
 
 If the user pastes a 2–3 page brief, **compress it** to a 5–8 beat outline (never echo it back), run at most **one** quick web search if the genre isn't obvious, then go straight to `storyboard.json`.
 
@@ -62,7 +74,7 @@ If the user pastes a 2–3 page brief, **compress it** to a 5–8 beat outline (
 
 ## Options
 
-- **Aspects:** `16:9`, `9:16`, `1:1`, `4:5`. **Fonts (`"font_pair"`):** `swiss`, `editorial`, `brutalist` (bundled SIL OFL).
+- **Aspects:** `16:9` (`landscape`/`horizontal`), `9:16` (`portrait`/`vertical`), `4:5` (`feed`), `1:1` (`square`). **Debug overlay:** `--preview --safe-zones` (auto-disabled on final export!). **Fonts (`"font_pair"`):** `swiss`, `editorial`, `brutalist` (bundled SIL OFL).
 - **Audio (`references/audio_vibe_guide.md`):** `"vibe"` (`auto`/`curiosity`/`investigative`/`hype`/`calm`), optional `"audio_ref"` (matches energy/rate/brightness), optional `"music_track"` (vibe-EQ + stereo widening + sidechain ducking).
 - **Shapes (`"shape"`):** `circle`, `hex`, `octagon`, `wafer`, `arch`, `pill`, `diamond`, `torn`, `rect` (+ auto-preserved PNG alpha).
 - **Transitions:** `split_invert`, `torn_wipe`, `push_left`, `push_up`, `zoom_blur`, `glitch_invert`, `ink_splatter`, `stretch_cut`, `whip_left`, `whip_right`, `flash_white`, `fade`, `cut`.
