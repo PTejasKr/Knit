@@ -784,13 +784,66 @@ def probe_duration(path: Path) -> float:
         return 0.0
 
 
+def _synth_offline(text: str, out_wav: Path, rate_str: str = "+0%") -> bool:
+    """Zero-internet local OS speech fallback: Windows SAPI, macOS say, or Linux espeak-ng/espeak."""
+    try:
+        pct = int(str(rate_str).replace("%", "").replace("+", "").strip() or "0")
+    except Exception:
+        pct = 0
+    try:
+        if sys.platform.startswith("win"):
+            sapi_rate = max(-10, min(10, int(round(pct / 10.0))))
+            # Pass text safely via env var to prevent PowerShell quoting/injection issues
+            ps = (
+                "Add-Type -AssemblyName System.Speech; "
+                "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+                f"$s.Rate = {sapi_rate}; "
+                "$s.SetOutputToWaveFile($env:KNIT_TTS_OUT); "
+                "$s.Speak($env:KNIT_TTS_TXT); "
+                "$s.Dispose()"
+            )
+            env = {**os.environ, "KNIT_TTS_OUT": str(out_wav), "KNIT_TTS_TXT": text}
+            r = subprocess.run(["powershell", "-NoProfile", "-Command", ps],
+                               capture_output=True, timeout=45, env=env)
+            return r.returncode == 0 and out_wav.exists() and out_wav.stat().st_size > 1000
+        if sys.platform == "darwin" and shutil.which("say"):
+            wpm = max(110, min(260, int(round(175 * (1.0 + pct / 100.0)))))
+            aiff = out_wav.with_suffix(".aiff")
+            r = subprocess.run(["say", "-r", str(wpm), "-o", str(aiff), text], capture_output=True, timeout=45)
+            if r.returncode == 0 and aiff.exists() and shutil.which("ffmpeg"):
+                subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(aiff), str(out_wav)], capture_output=True)
+                try:
+                    aiff.unlink()
+                except Exception:
+                    pass
+                return out_wav.exists() and out_wav.stat().st_size > 1000
+        for bin_name in ("espeak-ng", "espeak"):
+            if shutil.which(bin_name):
+                wpm = max(110, min(260, int(round(165 * (1.0 + pct / 100.0)))))
+                r = subprocess.run([bin_name, "-s", str(wpm), "-w", str(out_wav), text], capture_output=True, timeout=45)
+                return r.returncode == 0 and out_wav.exists() and out_wav.stat().st_size > 1000
+    except Exception:
+        return False
+    return False
+
+
 def synthesize_scene_audio(scenes: list[dict], work_dir: Path, voice: str, rate: str,
                            use_tts: bool, vibe: str = "curiosity",
                            ref_profile: dict[str, Any] | None = None,
-                           explicit_rate: bool = False) -> list[dict]:
-    """Attach audio_path, word timings, behavioral prosody, and frame-ready duration per scene."""
+                           explicit_rate: bool = False,
+                           tts_engine: str = "auto") -> list[dict]:
+    """Attach audio_path, word timings, behavioral prosody, tts_status, and duration per scene.
+
+    tts_engine:
+      auto    -> try edge-tts (3 retries), then fall back to local offline OS TTS
+      edge    -> edge-tts only (no offline fallback)
+      offline -> local OS TTS only (zero internet required)
+      none    -> silent timing estimate
+    """
     audio_dir = work_dir / "tts"
     audio_dir.mkdir(parents=True, exist_ok=True)
+    if not use_tts:
+        tts_engine = "none"
     base_rate = None
     base_pitch = None
     if ref_profile:
@@ -813,62 +866,85 @@ def synthesize_scene_audio(scenes: list[dict], work_dir: Path, voice: str, rate:
             s_rate = sc["voice_rate"]
         if sc.get("voice_pitch"):
             s_pitch = sc["voice_pitch"]
-        rec = {"audio": None, "words": [], "duration": float(explicit_dur or 3.5),
-               "prosody": f"{s_rate} {s_pitch}"}
+        rec: dict[str, Any] = {
+            "audio": None, "words": [], "duration": float(explicit_dur or 3.5),
+            "prosody": f"{s_rate} {s_pitch}", "tts_status": "none",
+        }
 
-        if narr and use_tts:
-            import hashlib
-            hkey = hashlib.md5(f"wb|{voice}|{s_rate}|{s_pitch}|{narr}".encode("utf-8")).hexdigest()[:10]
-            mp3 = audio_dir / f"s{i:02d}_{hkey}.mp3"
-            meta_json = audio_dir / f"s{i:02d}_{hkey}.json"
-            try:
-                words = []
-                last_err = None
-                if mp3.exists() and meta_json.exists() and mp3.stat().st_size > 500:
-                    words = json.loads(meta_json.read_text(encoding="utf-8"))
-                else:
-                    import time
-                    for attempt in range(3):
-                        try:
-                            p_try = s_pitch if attempt < 2 else "+0Hz"
-                            words = asyncio.run(_synth_edge(narr, mp3, voice=voice, rate=s_rate, pitch=p_try))
-                            if mp3.exists() and mp3.stat().st_size > 500:
-                                meta_json.write_text(json.dumps(words), encoding="utf-8")
-                                break
-                        except Exception as ex:
-                            last_err = ex
-                            time.sleep(0.8 * (attempt + 1))
-                    else:
-                        if last_err:
-                            raise last_err
-                dur = probe_duration(mp3)
-                if dur > 0.2:
-                    if not words:
-                        # Fallback word timings when edge-tts omits WordBoundary events
-                        toks = narr.split()
-                        dt = dur / max(1, len(toks))
-                        words = [{"word": w, "start": j * dt, "end": (j + 1) * dt} for j, w in enumerate(toks)]
-                        meta_json.write_text(json.dumps(words), encoding="utf-8")
-                    rec["audio"] = mp3
-                    rec["words"] = words
-                    # Behavioral pause tail (Zeigarnik / Cognitive Load breathing room!)
-                    rec["duration"] = max(float(explicit_dur or 0.0), dur + tail_pause)
-                else:
-                    raise RuntimeError("Empty TTS output")
-            except Exception as e:
-                print(f"  [tts fallback scene {i}] {e}", file=sys.stderr)
-                est_dur = max(float(explicit_dur or 0.0), max(2.2, len(narr.split()) / 2.8))
-                toks = narr.split()
-                dt = est_dur / max(1, len(toks))
-                rec["duration"] = est_dur
-                rec["words"] = [{"word": w, "start": j * dt, "end": (j + 1) * dt} for j, w in enumerate(toks)]
-        elif narr:
-            # Estimate word timings evenly for silent/caption preview
-            est_dur = max(float(explicit_dur or 0.0), max(2.2, len(narr.split()) / 2.7))
+        def _estimate_words(dur_val: float) -> list[dict[str, Any]]:
             toks = narr.split()
-            dt = est_dur / max(1, len(toks))
+            dt = dur_val / max(1, len(toks))
+            return [{"word": w, "start": j * dt, "end": (j + 1) * dt} for j, w in enumerate(toks)]
+
+        if narr and tts_engine != "none":
+            import hashlib
+            hkey = hashlib.md5(f"wb|{tts_engine}|{voice}|{s_rate}|{s_pitch}|{narr}".encode("utf-8")).hexdigest()[:10]
+            mp3 = audio_dir / f"s{i:02d}_{hkey}.mp3"
+            off_wav = audio_dir / f"s{i:02d}_{hkey}_off.wav"
+            meta_json = audio_dir / f"s{i:02d}_{hkey}.json"
+            synthesized = False
+
+            # 1) Try edge-tts (unless offline-only)
+            if tts_engine in ("auto", "edge"):
+                try:
+                    words = []
+                    last_err = None
+                    if mp3.exists() and meta_json.exists() and mp3.stat().st_size > 500:
+                        words = json.loads(meta_json.read_text(encoding="utf-8"))
+                    else:
+                        import time
+                        for attempt in range(3):
+                            try:
+                                p_try = s_pitch if attempt < 2 else "+0Hz"
+                                words = asyncio.run(_synth_edge(narr, mp3, voice=voice, rate=s_rate, pitch=p_try))
+                                if mp3.exists() and mp3.stat().st_size > 500:
+                                    meta_json.write_text(json.dumps(words), encoding="utf-8")
+                                    break
+                            except Exception as ex:
+                                last_err = ex
+                                time.sleep(0.8 * (attempt + 1))
+                        else:
+                            if last_err:
+                                raise last_err
+                    dur = probe_duration(mp3)
+                    if dur > 0.2:
+                        if not words:
+                            words = _estimate_words(dur)
+                            meta_json.write_text(json.dumps(words), encoding="utf-8")
+                        rec["audio"] = mp3
+                        rec["words"] = words
+                        rec["duration"] = max(float(explicit_dur or 0.0), dur + tail_pause)
+                        rec["tts_status"] = "edge"
+                        synthesized = True
+                except Exception as e:
+                    print(f"  [tts edge fail scene {i+1}] {e}", file=sys.stderr)
+
+            # 2) Offline OS TTS fallback (auto or offline-only)
+            if not synthesized and tts_engine in ("auto", "offline"):
+                if off_wav.exists() and off_wav.stat().st_size > 1000:
+                    ok_off = True
+                else:
+                    ok_off = _synth_offline(narr, off_wav, s_rate)
+                if ok_off:
+                    dur = probe_duration(off_wav)
+                    if dur > 0.2:
+                        rec["audio"] = off_wav
+                        rec["words"] = _estimate_words(dur)
+                        rec["duration"] = max(float(explicit_dur or 0.0), dur + tail_pause)
+                        rec["tts_status"] = "offline"
+                        synthesized = True
+
+            # 3) Loud silent-fallback marker (caller decides whether to fail via --strict-tts!)
+            if not synthesized:
+                rec["tts_status"] = "silent_fallback"
+                est_dur = max(float(explicit_dur or 0.0), max(2.2, len(narr.split()) / 2.8))
+                rec["duration"] = est_dur
+                rec["words"] = _estimate_words(est_dur)
+                print(f"  [TTS_SILENT_FALLBACK scene {i+1}] No TTS engine produced audio.", file=sys.stderr)
+        elif narr:
+            est_dur = max(float(explicit_dur or 0.0), max(2.2, len(narr.split()) / 2.7))
             rec["duration"] = est_dur
-            rec["words"] = [{"word": w, "start": j * dt, "end": (j + 1) * dt} for j, w in enumerate(toks)]
+            rec["words"] = _estimate_words(est_dur)
         results.append(rec)
     return results
 
@@ -1040,7 +1116,7 @@ def build_audio_track(out_wav: Path, total_dur: float, scene_starts: list[float]
         ap = rec.get("audio")
         if not ap or not Path(ap).exists():
             continue
-        tmp_wav = Path(ap).with_suffix(".wav")
+        tmp_wav = Path(ap).with_name(Path(ap).stem + "_48k.wav")
         subprocess.run(
             ["ffmpeg", "-y", "-v", "error", "-i", str(ap), "-ac", "1", "-ar", str(sr), str(tmp_wav)],
             check=False,
@@ -2174,7 +2250,11 @@ def main() -> int:
     ap.add_argument("--hw", action="store_true", help="Auto-use GPU H.264 encoder if available")
     ap.add_argument("--safe-zones", action="store_true", help="Draw UI safe-zone guides (preview only!)")
     ap.add_argument("--preview", action="store_true", help="Fast half-res preview")
-    ap.add_argument("--no-tts", action="store_true", help="Skip edge-tts narration")
+    ap.add_argument("--tts-engine", choices=["auto", "edge", "offline", "none"], default="auto",
+                    help="TTS backend: auto (edge -> local OS fallback), edge, offline (SAPI/say/espeak), none")
+    ap.add_argument("--strict-tts", action="store_true",
+                    help="Exit non-zero (code 2) if any narrated scene fails TTS instead of rendering silently")
+    ap.add_argument("--no-tts", action="store_true", help="Alias for --tts-engine none")
     ap.add_argument("--no-sfx", action="store_true", help="Skip procedural SFX/ambient bed")
     args = ap.parse_args()
 
@@ -2263,11 +2343,19 @@ def main() -> int:
         else:
             print(f"  [warn] music_track not found: {mp}", file=sys.stderr)
 
-    print(f"Vibe: {vibe} | Music: {music_track.name if music_track else 'procedural'}", flush=True)
-    print(f"Synthesizing narration for {len(scenes)} scenes (tts={'on' if not args.no_tts else 'off'})...", flush=True)
-    tts_recs = synthesize_scene_audio(scenes, work_dir, voice, rate, use_tts=not args.no_tts,
+    tts_engine = "none" if args.no_tts else args.tts_engine
+    print(f"Vibe: {vibe} | Music: {music_track.name if music_track else 'procedural'} | TTS: {tts_engine}", flush=True)
+    print(f"Synthesizing narration for {len(scenes)} scenes...", flush=True)
+    tts_recs = synthesize_scene_audio(scenes, work_dir, voice, rate, use_tts=(tts_engine != "none"),
                                       vibe=vibe, ref_profile=ref_profile,
-                                      explicit_rate=("voice_rate" in sb))
+                                      explicit_rate=("voice_rate" in sb), tts_engine=tts_engine)
+    silent_scenes = [i + 1 for i, r in enumerate(tts_recs) if r.get("tts_status") == "silent_fallback"]
+    if silent_scenes:
+        msg = f"TTS_WARNING: {len(silent_scenes)}/{len(scenes)} scene(s) fell back to SILENCE (scenes: {silent_scenes})."
+        print(msg, file=sys.stderr, flush=True)
+        if args.strict_tts:
+            print("ERROR: --strict-tts enabled; aborting to avoid shipping a silent video.", file=sys.stderr, flush=True)
+            return 2
 
     # Snap each scene duration to exact integer frame boundaries (zero cumulative A/V drift!)
     scene_starts: list[float] = []
@@ -2286,6 +2374,7 @@ def main() -> int:
             "start_frame": cur_frame, "end_frame": cur_frame + n_fr,
             "start_s": round(start_s, 3), "duration_s": round(snapped_dur, 3),
             "word_timings": len(rec["words"]),
+            "tts_status": rec.get("tts_status", "none"),
         })
         cur_frame += n_fr
     total_dur = cur_frame / fps

@@ -54,7 +54,7 @@ If the user pastes a 2–3 page brief, **compress it** to a 5–8 beat outline (
    ```bash
    python "<SKILL_DIR>/scripts/render_video.py" "<video_dir>" --preset high_impact --platform youtube
    ```
-   Flags: `--preset minimal|funky|high_impact|business`, `--platform youtube|reel|tiktok|x|web`, `--hw` (auto GPU encoder), `--preview` (fast 540p draft), `--no-tts`, `--no-sfx`.
+   Flags: `--preset minimal|funky|high_impact|business`, `--platform youtube|reel|tiktok|x|web`, `--tts-engine auto|edge|offline|none`, `--strict-tts` (fail exit code 2 instead of silent fallback), `--hw` (auto GPU encoder), `--preview` (fast 540p draft), `--safe-zones` (preview-only guides), `--no-tts`, `--no-sfx`.
 
 ## Compact `storyboard.json` Schema
 

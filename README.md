@@ -53,7 +53,14 @@ python "<SKILL_DIR>/scripts/capture_ui.py" http://localhost:3000/viewer ./my_dem
 python "<SKILL_DIR>/scripts/render_video.py" ./my_demo
 ```
 
-Flags: `--preview` (fast 540p draft), `--no-tts` (silent timing check), `--no-sfx` (voiceover only).
+Flags: `--preview` (fast 540p draft), `--tts-engine auto|edge|offline|none` (auto falls back to local OS speech: SAPI / `say` / `espeak-ng`), `--strict-tts` (fail loudly with exit code 2 on TTS failure), `--no-tts` (silent timing check), `--no-sfx` (voiceover only).
+
+## Tests & Font Licenses
+
+```bash
+python -m unittest discover -s tests -v
+```
+All 9 bundled Google Fonts ship with their full official SIL Open Font License 1.1 texts under [`fonts/LICENSES/`](fonts/LICENSES/).
 
 ## Features
 
