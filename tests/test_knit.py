@@ -56,7 +56,7 @@ class TestModulesAndPresets(unittest.TestCase):
 class TestFontsAndLicenses(unittest.TestCase):
     def test_every_bundled_font_has_ofl_license_and_loads(self):
         ttfs = sorted((ROOT / "fonts").glob("*.ttf"))
-        self.assertEqual(len(ttfs), 9)
+        self.assertEqual(len(ttfs), 10)
         lic_dir = ROOT / "fonts" / "LICENSES"
         for ttf in ttfs:
             prefix = ttf.stem.split("-")[0]
@@ -67,6 +67,10 @@ class TestFontsAndLicenses(unittest.TestCase):
             for role in ("impact", "display", "body", "mono", "gothic"):
                 f = rv.get_font(role, 36, pair=pair)
                 self.assertIsNotNone(f)
+        # Hindi / Devanagari fallback must resolve to Noto Sans Devanagari
+        df = rv.pick_font_for_text(rv.get_font("display", 42), "नमस्ते दुनिया")
+        self.assertIn("Devanagari", " ".join(df.getname()))
+        self.assertIsNotNone(rv.has_unsupported_script("مرحبا"))
 
 
 class TestRendererComponents(unittest.TestCase):
@@ -112,17 +116,21 @@ class TestRendererComponents(unittest.TestCase):
         errs, warns = rv.validate_storyboard({
             "aspect": "21:9",
             "font_pair": "nope",
-            "scenes": [{"type": "bad_scene", "transition": "bad_tr"}],
+            "scenes": [{"type": "bad_scene", "transition": "bad_tr", "narration": "ok"}],
         })
         self.assertEqual(len(errs), 4)
         self.assertTrue(any("21:9" in e for e in errs))
         l_errs, l_warns = rv.validate_storyboard({
             "aspect": "21:9",
             "font_pair": "nope",
-            "scenes": [{"type": "bad_scene", "transition": "bad_tr"}],
+            "scenes": [{"type": "bad_scene", "transition": "bad_tr", "narration": "ok"}],
         }, strict=False)
         self.assertEqual(len(l_errs), 1)
         self.assertEqual(len(l_warns), 3)
+        _, n_warns = rv.validate_storyboard({
+            "scenes": [{"type": "title_echo", "title": "No narration"}],
+        })
+        self.assertTrue(any("narration" in w.lower() for w in n_warns))
 
     def test_validate_missing_image_and_long_narration(self):
         with tempfile.TemporaryDirectory() as td:
@@ -234,6 +242,49 @@ class TestEndToEndCLI(unittest.TestCase):
             r3 = self._run_cli(str(sb3), str(d / "b.mp4"), "--no-tts", "--preview")
             self.assertEqual(r3.returncode, 1, r3.stderr)
             self.assertIn("nonexistent_template", r3.stderr)
+
+            # 4) All structured/JSON/type crash & silent-success paths -> clean ERROR (no Python Traceback!)
+            bad_cases = [
+                ("nonexistent_file.json", None, 1, "not found"),
+                ("bad_json.json", '{"scenes": [}', 1, "Malformed JSON"),
+                ("list_root.json", '[{"type":"stat_slam"}]', 1, "JSON object"),
+                ("obj_scenes.json", '{"scenes": {}}', 1, "JSON array"),
+                ("str_scene.json", '{"scenes": ["hello"]}', 1, "JSON object"),
+                ("fps_str.json", '{"fps": "abc", "scenes": [{"type":"stat_slam"}]}', 1, "fps"),
+                ("fps_neg.json", '{"fps": -5, "scenes": [{"type":"stat_slam"}]}', 1, "fps"),
+                ("fps_zero.json", '{"fps": 0, "scenes": [{"type":"stat_slam"}]}', 1, "fps"),
+                ("aspect_null.json", '{"aspect": null, "scenes": [{"type":"stat_slam"}]}', 1, "null"),
+                ("missing_type.json", '{"scenes": [{"value": "1"}]}', 1, "missing required field"),
+                ("typo_key.json", '{"scenes": [{"type": "stat_slam", "narations": "oops"}]}', 1, "did you mean 'narration'"),
+                ("bogus_preset.json", '{"preset": "bogus", "scenes": [{"type":"stat_slam"}]}', 1, "Unknown preset"),
+                ("captions_str.json", '{"captions": "yes", "scenes": [{"type":"stat_slam"}]}', 1, "boolean"),
+                ("missing_music.json", '{"music_track": "nope.mp3", "scenes": [{"type":"stat_slam"}]}', 3, "music_track"),
+            ]
+            for fname, content, exp_rc, needle in bad_cases:
+                fp = d / fname
+                if content is not None:
+                    fp.write_text(content, encoding="utf-8")
+                res = self._run_cli(str(fp), str(d / "x.mp4"), "--no-tts", "--preview")
+                self.assertEqual(res.returncode, exp_rc, f"{fname}: rc={res.returncode} stderr={res.stderr}")
+                self.assertIn(needle, res.stderr, f"{fname}: missing {needle!r} in {res.stderr}")
+                self.assertNotIn("Traceback", res.stderr, f"{fname}: leaked Python traceback!")
+
+            # 5) Corrupt image (text saved as .png) & directory-as-image -> exit 3
+            (d / "assets" / "corrupt.png").write_text("not an image", encoding="utf-8")
+            (d / "assets" / "adir.png").mkdir()
+            for img_name in ("corrupt.png", "adir.png"):
+                sbc = d / f"{img_name}.json"
+                sbc.write_text(json.dumps({"scenes": [{"type": "title_echo", "image": img_name}]}), encoding="utf-8")
+                rc_ = self._run_cli(str(sbc), str(d / "c.mp4"), "--no-tts", "--preview")
+                self.assertEqual(rc_.returncode, 3, f"{img_name}: {rc_.stderr}")
+                self.assertNotIn("Traceback", rc_.stderr)
+
+            # 6) Non-.mp4 output extension (.avi) -> exit 1
+            sb_ok = d / "ok.json"
+            sb_ok.write_text(json.dumps({"scenes": [{"type": "stat_slam", "value": "1"}]}), encoding="utf-8")
+            r_avi = self._run_cli(str(sb_ok), str(d / "out.avi"), "--no-tts", "--preview")
+            self.assertEqual(r_avi.returncode, 1, r_avi.stderr)
+            self.assertIn(".avi", r_avi.stderr)
 
     def test_default_tts_failure_aborts_with_exit_2(self):
         import unittest.mock as mock

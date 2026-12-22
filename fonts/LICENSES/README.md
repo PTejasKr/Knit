@@ -13,3 +13,4 @@ Every `.ttf` font file in `../fonts/` is distributed under the **SIL Open Font L
 | `SpaceMono-Bold.ttf` | `SpaceMono-OFL.txt` |
 | `Syne-ExtraBold.ttf` | `Syne-OFL.txt` |
 | `UnifrakturMaguntia-Book.ttf` | `UnifrakturMaguntia-OFL.txt` |
+| `NotoSansDevanagari-Bold.ttf` | `NotoSansDevanagari-OFL.txt` |

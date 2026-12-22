@@ -162,6 +162,56 @@ def get_font(kind: str, size: int, pair: str | None = None) -> ImageFont.FreeTyp
     return ImageFont.load_default()
 
 
+def has_devanagari(text: str) -> bool:
+    return any("\u0900" <= ch <= "\u097F" for ch in text)
+
+
+def _has_raqm() -> bool:
+    try:
+        from PIL import features
+        return bool(features.check("raqm"))
+    except Exception:
+        return False
+
+
+def has_unsupported_script(text: str) -> str | None:
+    """Flag scripts without a bundled fallback font (prevents silent '?' tofu boxes)."""
+    for ch in text:
+        cp = ord(ch)
+        if 0x0600 <= cp <= 0x06FF:
+            return "Arabic"
+        if 0x4E00 <= cp <= 0x9FFF:
+            return "CJK"
+        if 0x3040 <= cp <= 0x30FF:
+            return "Japanese"
+        if 0xAC00 <= cp <= 0xD7AF:
+            return "Korean"
+        if 0x0E00 <= cp <= 0x0E7F:
+            return "Thai"
+    return None
+
+
+@lru_cache(maxsize=64)
+def get_devanagari_font(size: int) -> ImageFont.FreeTypeFont:
+    fpath = FONTS_DIR / "NotoSansDevanagari-Bold.ttf"
+    if fpath.exists():
+        fnt = ImageFont.truetype(str(fpath), max(10, int(size)))
+        try:
+            fnt.set_variation_by_axes([700, 100])
+        except Exception:
+            pass
+        return fnt
+    return get_font("body", size)
+
+
+def pick_font_for_text(font: ImageFont.FreeTypeFont, text: str) -> ImageFont.FreeTypeFont:
+    """Switch cleanly to Noto Sans Devanagari whenever Hindi/Devanagari characters appear."""
+    if text and has_devanagari(text):
+        sz = getattr(font, "size", 36)
+        return get_devanagari_font(int(sz))
+    return font
+
+
 def resolve_accent(name: str | None) -> tuple[int, int, int]:
     if not name:
         return PALETTE["green"]
@@ -218,6 +268,7 @@ def draw_masked_lines(base_img: Image.Image, lines: list[str], x: int, y_start: 
         lp = ease_out_expo((t - (start + i * stagger)) / max(0.08, dur))
         if lp <= 0.01:
             continue
+        f_line = pick_font_for_text(font, ln)
         ly = y_start + i * line_h
         strip_h = int(line_h * 1.25)
         strip = Image.new("RGBA", (base_img.width, strip_h), (0, 0, 0, 0))
@@ -226,11 +277,10 @@ def draw_masked_lines(base_img: Image.Image, lines: list[str], x: int, y_start: 
         alpha = int(255 * clamp(lp * 1.35))
         col_a = (*fill, alpha)
         if align_center and cx is not None:
-            tw = d_measure.textlength(ln, font=font)
-            sd.text((cx - tw / 2, dy), ln, font=font, fill=col_a)
+            tw = d_measure.textlength(ln, font=f_line)
+            sd.text((cx - tw / 2, dy), ln, font=f_line, fill=col_a)
         else:
-            sd.text((x, dy), ln, font=font, fill=col_a)
-        # Paste clipped strip directly onto RGBA base
+            sd.text((x, dy), ln, font=f_line, fill=col_a)
         base_img.alpha_composite(strip, (0, ly))
 
 
@@ -743,9 +793,10 @@ def wrap_text(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.FreeTypeFont
 
 def draw_text_centered(d: ImageDraw.ImageDraw, cx: int, cy: int, text: str,
                        font: ImageFont.FreeTypeFont, fill: tuple[int, int, int]):
-    bbox = d.textbbox((0, 0), text, font=font)
+    f_use = pick_font_for_text(font, text)
+    bbox = d.textbbox((0, 0), text, font=f_use)
     tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-    d.text((cx - tw / 2 - bbox[0], cy - th / 2 - bbox[1]), text, font=font, fill=fill)
+    d.text((cx - tw / 2 - bbox[0], cy - th / 2 - bbox[1]), text, font=f_use, fill=fill)
 
 
 # ---------------------------------------------------------------------------
@@ -1083,10 +1134,11 @@ def write_srt(out_srt: Path, scene_starts: list[float], tts_recs: list[dict],
 
 
 def measure_loudnorm(wav_path: Path) -> str:
-    """First pass of two-pass ffmpeg loudnorm (accurate LUFS with zero opening pump!)."""
+    """First pass of two-pass ffmpeg loudnorm + hard -1.5 dBFS limiter (zero AAC inter-sample clipping!)."""
+    lim = "alimiter=limit=0.84:attack=5:release=50:level=false"
     try:
         r = subprocess.run(
-            ["ffmpeg", "-i", str(wav_path), "-af", "loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json",
+            ["ffmpeg", "-i", str(wav_path), "-af", "loudnorm=I=-16:TP=-2.0:LRA=11:print_format=json",
              "-f", "null", "-"],
             capture_output=True, text=True, timeout=30,
         )
@@ -1097,13 +1149,13 @@ def measure_loudnorm(wav_path: Path) -> str:
             vals = [float(m["input_i"]), float(m["input_tp"]), float(m["input_lra"]),
                     float(m["input_thresh"]), float(m["target_offset"])]
             if all(math.isfinite(v) for v in vals) and vals[0] > -70.0:
-                return (f"loudnorm=I=-16:TP=-1.5:LRA=11:measured_I={m['input_i']}:"
+                return (f"loudnorm=I=-16:TP=-2.0:LRA=11:measured_I={m['input_i']}:"
                         f"measured_TP={m['input_tp']}:measured_LRA={m['input_lra']}:"
-                        f"measured_thresh={m['input_thresh']}:offset={m['target_offset']}:linear=true")
+                        f"measured_thresh={m['input_thresh']}:offset={m['target_offset']}:linear=true,{lim}")
             return "anull"
     except Exception:
         pass
-    return "loudnorm=I=-16:TP=-1.5:LRA=11"
+    return f"loudnorm=I=-16:TP=-2.0:LRA=11,{lim}"
 
 
 def build_audio_track(out_wav: Path, total_dur: float, scene_starts: list[float],
@@ -1323,7 +1375,7 @@ class Renderer:
         ov = Image.new("RGBA", (self.w, self.h), (0, 0, 0, 0))
         d = ImageDraw.Draw(ov)
         fnt_px = int(33 * self.s * (1.42 if (self.is_vertical and self.wiggle_amp > 0) else 1.0))
-        fnt = get_font("body", fnt_px)
+        fnt = pick_font_for_text(get_font("body", fnt_px), " ".join(c["word"] for c in chunk))
         space = int(15 * self.s)
         widths = [d.textlength(c["word"], font=fnt) for c in chunk]
         total_w = sum(widths) + space * (len(chunk) - 1)
@@ -1443,7 +1495,8 @@ class Renderer:
                 sy = ty + len(lines[:3]) * line_h + int(24 * self.s)
                 sub_off = int((1.0 - sp) * 24 * self.s)
                 d.rectangle([left_x, sy + int(4 * self.s) + sub_off, left_x + int(34 * self.s), sy + int(26 * self.s) + sub_off], fill=accent)
-                d.text((left_x + int(48 * self.s), sy - int(2 * self.s) + sub_off), sub.upper(), font=f_sub, fill=PALETTE["muted"])
+                d.text((left_x + int(48 * self.s), sy - int(2 * self.s) + sub_off), sub.upper(),
+                       font=pick_font_for_text(f_sub, sub), fill=PALETTE["muted"])
         return self._finish(img, add_vig=True)
 
     # --- Scene 2: halftone_dossier (V1 0:10, V2 0:13.5) — full header visible + shaped cutout ---
@@ -1489,7 +1542,7 @@ class Renderer:
             f_hdr = get_font("gothic", max(42, int(hdr_px * max_hw / tw_h)))
         hp = ease_out_expo(clamp(t / 0.50))
         hx = int(self.w * 0.072 + (1.0 - hp) * -32 * self.s)
-        d.text((hx, int(self.h * 0.075)), hdr, font=f_hdr, fill=accent)
+        d.text((hx, int(self.h * 0.075)), hdr, font=pick_font_for_text(f_hdr, hdr), fill=accent)
         # Subtle divider rule separating headline zone from cutout zone
         d.line([(int(self.w * 0.072), int(self.h * 0.255)), (int(self.w * 0.928), int(self.h * 0.255))],
                fill=(*accent[:3], 140), width=2)
@@ -1510,9 +1563,9 @@ class Renderer:
         # Animate gentle zoom-in
         margin_x = int(self.w * 0.12)
         top_y = int(self.h * 0.13)
-        f_src = get_font("mono", int(24 * self.s))
-        f_hl = get_font("display", int(62 * self.s))
-        f_meta = get_font("regular", int(26 * self.s))
+        f_src = pick_font_for_text(get_font("mono", int(24 * self.s)), source)
+        f_hl = pick_font_for_text(get_font("display", int(62 * self.s)), headline)
+        f_meta = pick_font_for_text(get_font("regular", int(26 * self.s)), meta)
 
         d.text((margin_x, top_y), source.upper(), font=f_src, fill=(90, 95, 105))
         d.line([(margin_x, top_y + int(36 * self.s)), (self.w - margin_x, top_y + int(36 * self.s))],
@@ -1629,7 +1682,7 @@ class Renderer:
         # Floating stat/label pill top-right
         badge = sc.get("badge") or sc.get("title")
         if badge:
-            f_b = get_font("mono", int(28 * self.s))
+            f_b = pick_font_for_text(get_font("mono", int(28 * self.s)), badge)
             bw = int(d.textlength(badge.upper(), font=f_b) + 34 * self.s)
             bx, by = cfx + cfw - bw - int(18 * self.s), cfy + int(18 * self.s)
             d.rectangle([bx, by, bx + bw, by + int(48 * self.s)], fill=accent)
@@ -1662,9 +1715,9 @@ class Renderer:
         kicker = sc.get("kicker") or ""
 
         spring_p = ease_spring(clamp(t / 0.58), damping=0.72, freq=10.5)
-        f_num = get_font("impact", int(390 * self.s if len(val) <= 4 else 250 * self.s))
-        f_unit = get_font("display", int(68 * self.s))
-        f_kick = get_font("mono", int(30 * self.s))
+        f_num = pick_font_for_text(get_font("impact", int(390 * self.s if len(val) <= 4 else 250 * self.s)), val)
+        f_unit = pick_font_for_text(get_font("display", int(68 * self.s)), unit)
+        f_kick = pick_font_for_text(get_font("mono", int(30 * self.s)), kicker)
 
         nx = int(self.w * (0.38 if not self.is_vertical else 0.5) + (1 - spring_p) * 210 * self.s)
         draw_text_centered(d, nx, int(self.h * 0.47), val, f_num, fg)
@@ -1689,7 +1742,7 @@ class Renderer:
         card_bg = (20, 26, 36) if is_dark else (255, 255, 255)
 
         title = sc.get("title") or "HOW IT WORKS"
-        f_t = get_font("mono", int(28 * self.s))
+        f_t = pick_font_for_text(get_font("mono", int(28 * self.s)), title)
         d.text((int(76 * self.s), int(56 * self.s)), f"// {title.upper()}", font=f_t, fill=accent if is_dark else fg)
 
         nodes = sc.get("nodes") or [
@@ -1792,6 +1845,7 @@ class Renderer:
         f_sm = get_font("mono", int(28 * self.s))
 
         title = sc.get("title") or "WHY GEOMETRY BEATS COATING"
+        f_hdr = pick_font_for_text(f_hdr, title)
         left_lbl = sc.get("left_label") or "CONVENTIONAL"
         right_lbl = sc.get("right_label") or "DEFLECTED"
         left_metric = sc.get("left_metric") or "ECHO: HIGH"
@@ -1991,7 +2045,7 @@ class Renderer:
             else:
                 shown.append(rng.choice(charset))
         out_str = "".join(shown)
-        f = get_font("mono", int(58 * self.s if len(target) <= 28 else 42 * self.s))
+        f = pick_font_for_text(get_font("mono", int(58 * self.s if len(target) <= 28 else 42 * self.s)), out_str)
         tw = d.textlength(out_str, font=f)
         tx, ty = int((self.w - tw) / 2), int(self.h * 0.46)
         d.text((tx, ty), out_str, font=f, fill=PALETTE["white"])
@@ -2026,12 +2080,13 @@ class Renderer:
             for idx, word in enumerate(pills[:4]):
                 if t >= idx * (dur * 0.18):
                     sx, sy = spots[idx]
-                    pw = d.textlength(word, font=f_p)
+                    f_pw = pick_font_for_text(f_p, word)
+                    pw = d.textlength(word, font=f_pw)
                     px, py = int(self.w * sx - pw / 2), int(self.h * sy)
                     d.rounded_rectangle([px - int(14 * self.s), py - int(8 * self.s),
                                          px + pw + int(14 * self.s), py + int(42 * self.s)],
                                         radius=int(6 * self.s), fill=PALETTE["white"])
-                    d.text((px, py), word, font=f_p, fill=PALETTE["ink"])
+                    d.text((px, py), word, font=f_pw, fill=PALETTE["ink"])
         return self._finish(crop, add_vig=True)
 
 
@@ -2244,22 +2299,72 @@ def _collect_media_refs(sc: dict) -> list[str]:
     return refs
 
 
-def validate_storyboard(sb: dict, assets_dir: Path | None = None,
-                        strict: bool = True) -> tuple[list[str], list[str]]:
-    """Preflight validation returning (errors, warnings).
+KNOWN_SCENE_KEYS = {
+    "type", "duration", "transition", "accent", "shape", "theme",
+    "title", "subtitle", "narration", "voice_rate", "voice_pitch",
+    "image", "images", "clip", "clip_start", "clip_end",
+    "stroke", "source", "highlight", "focus_x", "focus_y", "badge",
+    "value", "unit", "kicker", "nodes", "cards", "pills", "desaturate",
+    "left_label", "left_metric", "right_label", "right_metric",
+    "caption_y", "caption_x",
+}
 
-    Catches typos in aspect/preset/font_pair/type/transition, missing image/clip
-    files, and bloated narration word counts BEFORE burning render time.
-    """
+
+def _check_media_file(path: Path) -> str | None:
+    """Return error reason if path is missing, a directory, or corrupt image/video."""
+    if not path.exists():
+        return "missing"
+    if path.is_dir():
+        return "is a directory, not a file"
+    ext = path.suffix.lower()
+    if ext in VIDEO_EXTS:
+        cap = cv2.VideoCapture(str(path))
+        ok = cap.isOpened()
+        if ok:
+            ok, fr = cap.read()
+            ok = bool(ok and fr is not None)
+        cap.release()
+        return None if ok else "corrupt or unreadable video"
+    try:
+        with Image.open(path) as im:
+            im.verify()
+        return None
+    except Exception:
+        return "corrupt or unreadable image"
+
+
+def validate_storyboard(sb: Any, assets_dir: Path | None = None,
+                        strict: bool = True, check_narration: bool = True,
+                        base_dir: Path | None = None) -> tuple[list[str], list[str]]:
+    """Comprehensive preflight validation returning (errors, warnings)."""
+    import difflib
     errors: list[str] = []
     warns: list[str] = []
     target = errors if strict else warns
 
-    if sb.get("aspect") is not None:
-        try:
-            resolve_aspect(sb.get("aspect"))
-        except ValueError as e:
-            errors.append(str(e))
+    if not isinstance(sb, dict):
+        return (["Storyboard root must be a JSON object ({...}), not a list or value."], [])
+
+    # Boolean type checks
+    for bk in ("captions", "music"):
+        if bk in sb and not isinstance(sb[bk], bool):
+            errors.append(f"'{bk}' must be a boolean (true/false), got {type(sb[bk]).__name__} ({sb[bk]!r}).")
+
+    # FPS numeric & range check
+    if "fps" in sb:
+        fv = sb["fps"]
+        if isinstance(fv, bool) or not isinstance(fv, (int, float)) or not (1 <= float(fv) <= 120):
+            errors.append(f"'fps' must be a number between 1 and 120, got {fv!r}.")
+
+    # Aspect check (reject explicit null AND invalid strings like 21:9!)
+    if "aspect" in sb:
+        if sb["aspect"] is None:
+            errors.append("'aspect' cannot be null. Omit it or use 16:9, 9:16, 4:5, or 1:1.")
+        else:
+            try:
+                resolve_aspect(sb["aspect"])
+            except ValueError as e:
+                errors.append(str(e))
 
     fp = sb.get("font_pair")
     if fp is not None and fp not in FONT_PAIRINGS:
@@ -2269,28 +2374,77 @@ def validate_storyboard(sb: dict, assets_dir: Path | None = None,
     if pr is not None and not (PRESETS_DIR / f"{str(pr).lower().replace('-', '_')}.json").exists():
         errors.append(f"Unknown preset '{pr}'. Valid: minimal, funky, high_impact, business")
 
+    # Optional audio_ref / music_track existence check
+    if base_dir is not None:
+        for ak in ("music_track", "audio_ref"):
+            av_raw = sb.get(ak)
+            if av_raw is not None:
+                ap = Path(str(av_raw))
+                if not ap.is_absolute():
+                    ap = (base_dir / ap).resolve()
+                if not (ap.exists() and ap.is_file()):
+                    errors.append(f"Missing {ak} file '{av_raw}' (looked in {ap}).")
+
+    scenes = sb.get("scenes")
+    if not isinstance(scenes, list) or len(scenes) == 0:
+        errors.append("'scenes' must be a non-empty JSON array ([...]).")
+        return errors, warns
+
     total_words = 0
-    for i, sc in enumerate(sb.get("scenes", []), start=1):
-        st = sc.get("type", "media_showcase")
-        if st not in KNOWN_SCENES:
-            target.append(f"Scene {i}: unknown type '{st}'. Valid: {', '.join(sorted(KNOWN_SCENES))}")
+    for i, sc in enumerate(scenes, start=1):
+        if not isinstance(sc, dict):
+            errors.append(f"Scene {i} must be a JSON object ({{...}}), got {type(sc).__name__}.")
+            continue
+
+        # Typo key check (catches 'narations' instead of 'narration', etc.!)
+        for k in sc.keys():
+            if k not in KNOWN_SCENE_KEYS:
+                hint = difflib.get_close_matches(k, sorted(KNOWN_SCENE_KEYS), n=1, cutoff=0.72)
+                msg = f"Scene {i}: unknown key '{k}'" + (f" (did you mean '{hint[0]}'?)" if hint else "")
+                target.append(msg)
+
+        if "type" not in sc or not sc.get("type"):
+            target.append(f"Scene {i}: missing required field 'type'.")
+        else:
+            st = sc["type"]
+            if st not in KNOWN_SCENES:
+                target.append(f"Scene {i}: unknown type '{st}'. Valid: {', '.join(sorted(KNOWN_SCENES))}")
+
         tr = sc.get("transition")
-        if tr and tr not in KNOWN_TRANSITIONS:
+        if tr is not None and tr not in KNOWN_TRANSITIONS:
             target.append(f"Scene {i}: unknown transition '{tr}'. Valid: {', '.join(sorted(KNOWN_TRANSITIONS))}")
-        narr = (sc.get("narration") or "").strip()
-        wc = len(narr.split())
+
+        narr = sc.get("narration")
+        narr_str = narr.strip() if isinstance(narr, str) else ""
+        if narr is not None and not isinstance(narr, str):
+            errors.append(f"Scene {i}: 'narration' must be a string.")
+        elif check_narration and not narr_str:
+            warns.append(f"Scene {i}: missing or empty 'narration' (will render a silent hold).")
+        wc = len(narr_str.split())
         total_words += wc
         if wc > 65:
             warns.append(
                 f"Scene {i}: long narration ({wc} words, ~{wc / 2.5:.0f}s). Consider splitting or trimming."
             )
+
+        # Check unsupported script glyphs (Arabic/CJK/Thai etc.) + Devanagari shaping availability
+        for tk in ("title", "subtitle", "unit", "kicker", "narration"):
+            val = sc.get(tk)
+            if isinstance(val, str):
+                bad_sc = has_unsupported_script(val)
+                if bad_sc:
+                    warns.append(f"Scene {i}: '{tk}' contains {bad_sc} text — no bundled fallback font (may show '?' boxes).")
+                elif has_devanagari(val) and not _has_raqm():
+                    warns.append(f"Scene {i}: '{tk}' contains Devanagari text — glyphs load via NotoSansDevanagari-Bold, but Pillow lacks HarfBuzz/libraqm so conjuncts/matras may mis-order.")
+
         if assets_dir is not None:
             for ref in _collect_media_refs(sc):
                 p = Path(ref) if Path(ref).is_absolute() else (assets_dir / ref)
-                if not (p.exists() and p.is_file()):
-                    errors.append(f"Scene {i}: missing media file '{ref}' (looked in {assets_dir})")
+                bad = _check_media_file(p)
+                if bad:
+                    errors.append(f"Scene {i}: missing/invalid media file '{ref}' ({bad}) in {assets_dir}")
 
-    est_total_s = total_words / 2.5  # ~150 WPM documentary baseline
+    est_total_s = total_words / 2.5
     if total_words > 220:
         warns.append(
             f"Long total narration ({total_words} words, ~{est_total_s:.0f}s / {est_total_s / 60:.1f} min at ~150 WPM)."
@@ -2338,54 +2492,39 @@ def main() -> int:
     sb_path = Path(args.storyboard).resolve()
     if sb_path.is_dir():
         sb_path = sb_path / "storyboard.json"
-    out_path = Path(args.output).resolve() if args.output else (sb_path.parent / "output.mp4")
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    sb = json.loads(sb_path.read_text(encoding="utf-8-sig"))
-
-    # Apply modular preset defaults (explicit storyboard keys always win!)
-    preset_name = args.preset or sb.get("preset") or "high_impact"
-    preset = load_preset(preset_name)
-    if preset:
-        print(f"Preset: {preset.get('label', preset_name)} ({preset_name})", flush=True)
-
-    try:
-        aspect = resolve_aspect(sb.get("aspect") or preset.get("aspect", "16:9"))
-    except ValueError as e:
-        print(f"ERROR: {e}", file=sys.stderr)
+    if not sb_path.exists() or not sb_path.is_file():
+        print(f"ERROR: Storyboard file not found: {sb_path}", file=sys.stderr)
         return 1
-    layout = get_layout(aspect)
-    if args.preview:
-        w = int(layout.get("preview_width", 960))
-        h = int(layout.get("preview_height", 540))
-    else:
-        w = int(layout.get("width", 1920))
-        h = int(layout.get("height", 1080))
-    print(f"Format: {aspect} ({layout.get('label', aspect)}) -> {w}x{h}", flush=True)
-    fps = int(sb.get("fps") or preset.get("fps", 30))
-    voice = sb.get("voice", "en-US-AndrewMultilingualNeural")
-    rate = sb.get("voice_rate", "+8%")
-    show_captions = bool(sb.get("captions", True))
-    accent = sb.get("accent") or preset.get("accent", "green")
-    global ACTIVE_FONT_PAIR
-    ACTIVE_FONT_PAIR = sb.get("font_pair") or preset.get("font_pair", "swiss")
-    enable_bed = bool(sb.get("music", True)) and not args.no_sfx
+    out_path = Path(args.output).resolve() if args.output else (sb_path.parent / "output.mp4")
+    if out_path.suffix.lower() not in (".mp4",) and not args.lenient:
+        print(f"ERROR: Unsupported output extension '{out_path.suffix}'. Use '.mp4' (or pass --lenient).", file=sys.stderr)
+        return 1
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        sb = json.loads(sb_path.read_text(encoding="utf-8-sig"))
+    except json.JSONDecodeError as e:
+        print(f"ERROR: Malformed JSON in {sb_path}: {e.msg} (line {e.lineno}, col {e.colno})", file=sys.stderr)
+        return 1
+
+    if not isinstance(sb, dict):
+        print(f"ERROR: Storyboard root must be a JSON object ({{...}}), got {type(sb).__name__}.", file=sys.stderr)
+        return 1
 
     base_dir = sb_path.parent
     assets_dir = Path(sb.get("assets_dir", base_dir / "assets"))
     if not assets_dir.is_absolute():
         assets_dir = (base_dir / assets_dir).resolve()
-    work_dir = out_path.parent / ".render_cache"
-    work_dir.mkdir(parents=True, exist_ok=True)
 
-    scenes = sb.get("scenes", [])
-    if not scenes:
-        print("ERROR: storyboard has no scenes", file=sys.stderr)
-        return 1
-    errors, warns = validate_storyboard(sb, assets_dir=assets_dir, strict=not args.lenient)
+    # Run complete validation BEFORE any preset/fps/scene parsing so zero tracebacks leak!
+    tts_engine = "none" if args.no_tts else args.tts_engine
+    errors, warns = validate_storyboard(
+        sb, assets_dir=assets_dir, strict=not args.lenient,
+        check_narration=(tts_engine != "none"), base_dir=base_dir,
+    )
     if args.allow_placeholders:
         kept = []
         for er in errors:
-            if "missing media file" in er:
+            if "missing/invalid media file" in er:
                 warns.append(er)
             else:
                 kept.append(er)
@@ -2395,8 +2534,35 @@ def main() -> int:
     if errors:
         for er in errors:
             print(f"ERROR: {er}", file=sys.stderr, flush=True)
-        # Use exit code 3 for missing media assets, 1 for other validation errors
-        return 3 if any("missing media file" in e for e in errors) else 1
+        return 3 if any("missing/invalid media file" in e or "Missing " in e for e in errors) else 1
+
+    # Apply modular preset defaults (explicit storyboard keys always win!)
+    preset_name = args.preset or sb.get("preset") or "high_impact"
+    preset = load_preset(preset_name)
+    if preset:
+        print(f"Preset: {preset.get('label', preset_name)} ({preset_name})", flush=True)
+
+    aspect = resolve_aspect(sb.get("aspect") if "aspect" in sb else preset.get("aspect", "16:9"))
+    layout = get_layout(aspect)
+    if args.preview:
+        w = int(layout.get("preview_width", 960))
+        h = int(layout.get("preview_height", 540))
+    else:
+        w = int(layout.get("width", 1920))
+        h = int(layout.get("height", 1080))
+    print(f"Format: {aspect} ({layout.get('label', aspect)}) -> {w}x{h}", flush=True)
+    fps = int(round(float(sb.get("fps") or preset.get("fps", 30))))
+    voice = sb.get("voice", "en-US-AndrewMultilingualNeural")
+    rate = sb.get("voice_rate", "+8%")
+    show_captions = bool(sb.get("captions", True))
+    accent = sb.get("accent") or preset.get("accent", "green")
+    global ACTIVE_FONT_PAIR
+    ACTIVE_FONT_PAIR = sb.get("font_pair") or preset.get("font_pair", "swiss")
+    enable_bed = bool(sb.get("music", True)) and not args.no_sfx
+
+    work_dir = out_path.parent / ".render_cache"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    scenes = sb["scenes"]
 
     # Resolve behavioral audio vibe + optional reference track analysis / music remix
     ref_profile = None
