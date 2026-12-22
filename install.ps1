@@ -18,6 +18,7 @@ foreach ($dest in $targets) {
   Copy-Item -Recurse -Force "$src\references" "$dest\references"
   Copy-Item -Recurse -Force "$src\examples" "$dest\examples"
   if (Test-Path "$src\fonts") { Copy-Item -Recurse -Force "$src\fonts" "$dest\fonts" }
+  if (Test-Path "$src\presets") { Copy-Item -Recurse -Force "$src\presets" "$dest\presets" }
   Write-Host "Installed Knit -> $dest"
 }
 Write-Host "`nDone. Dependencies: pip install -r requirements.txt (+ ffmpeg on PATH)"

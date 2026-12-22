@@ -1,0 +1,20 @@
+{
+  "name": "high_impact",
+  "label": "High Impact",
+  "summary": "Dark editorial slams, halftone & torn-paper cutouts, bold stats, split-invert/glitch wipes.",
+  "aspect": "16:9",
+  "fps": 30,
+  "font_pair": "swiss",
+  "accent": "green",
+  "vibe": "investigative",
+  "motion": "impact",
+  "shapes": ["torn", "hex", "arch", "wafer"],
+  "transitions": ["split_invert", "torn_wipe", "glitch_invert", "stretch_cut"],
+  "caption_max_words": 6,
+  "caption_max_chars": 38,
+  "grain": true,
+  "vignette": 0.45,
+  "frame_border": true,
+  "wiggle": 0.0,
+  "sudden_breaks": false
+}

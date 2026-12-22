@@ -1,0 +1,20 @@
+{
+  "name": "business",
+  "label": "Business Graded",
+  "summary": "Executive polished framing, steady measured motion, clean typography, zero gimmicks.",
+  "aspect": "16:9",
+  "fps": 30,
+  "font_pair": "editorial",
+  "accent": "#2563EB",
+  "vibe": "calm",
+  "motion": "business",
+  "shapes": ["rect", "arch", "octagon"],
+  "transitions": ["push_left", "fade", "zoom_blur"],
+  "caption_max_words": 6,
+  "caption_max_chars": 40,
+  "grain": false,
+  "vignette": 0.20,
+  "frame_border": true,
+  "wiggle": 0.0,
+  "sudden_breaks": false
+}

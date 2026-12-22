@@ -235,7 +235,7 @@ def draw_masked_lines(base_img: Image.Image, lines: list[str], x: int, y_start: 
 
 
 def build_caption_pages(words: list[dict], max_words: int = 6,
-                        max_dur_s: float = 1.65) -> list[tuple[int, int]]:
+                        max_dur_s: float = 1.65, max_chars: int = 38) -> list[tuple[int, int]]:
     """Group word timestamps into readable, balanced pages (prevents orphan words & wide lines)."""
     if not words:
         return []
@@ -246,7 +246,7 @@ def build_caption_pages(words: list[dict], max_words: int = 6,
         while end < len(words) and (end - start) < max_words:
             span = words[end]["end"] - words[start]["start"]
             chars = sum(len(w["word"]) + 1 for w in words[start:end + 1])
-            if span > max_dur_s or chars > 38:
+            if span > max_dur_s or chars > max_chars:
                 break
             end += 1
         pages.append((start, end))
@@ -296,7 +296,8 @@ class AssetCache:
         self.assets_dir = assets_dir
         self._raw: dict[str, Image.Image | None] = {}
         self._fit: dict[tuple, Image.Image] = {}
-        self._caps: dict[str, tuple[cv2.VideoCapture, float, float]] = {}
+        # Sequential read cache: (cap, fps, dur, last_idx, last_pil)
+        self._caps: dict[str, list[Any]] = {}
 
     def _resolve(self, name: str | None) -> Path | None:
         if not name:
@@ -310,7 +311,9 @@ class AssetCache:
         p = self._resolve(name)
         return bool(p and p.suffix.lower() in VIDEO_EXTS)
 
-    def _video_frame(self, name: str, t: float) -> Image.Image | None:
+    def _video_frame(self, name: str, t: float, clip_start: float = 0.0,
+                     clip_end: float | None = None) -> Image.Image | None:
+        """Sequential frame reader with optional clip_start/clip_end trim (avoids random seek stutter!)."""
         p = self._resolve(name)
         if p is None:
             return None
@@ -320,19 +323,41 @@ class AssetCache:
             fps = cap.get(cv2.CAP_PROP_FPS) or 24.0
             n_fr = cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0
             dur = (n_fr / fps) if (fps > 0 and n_fr > 0) else 0.0
-            self._caps[key] = (cap, fps, dur)
-        cap, fps, dur = self._caps[key]
+            self._caps[key] = [cap, fps, dur, -1, None]
+        state = self._caps[key]
+        cap, fps, dur, last_idx, last_pil = state
         if dur <= 0.05:
             return None
-        lt = t % dur
-        cap.set(cv2.CAP_PROP_POS_MSEC, lt * 1000.0)
-        ok, fr = cap.read()
-        if not ok:
-            cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+        c0 = max(0.0, min(dur - 0.05, float(clip_start or 0.0)))
+        c1 = min(dur, float(clip_end)) if (clip_end and clip_end > c0 + 0.05) else dur
+        span = max(0.05, c1 - c0)
+        abs_t = c0 + (max(0.0, t) % span)
+        target_idx = int(round(abs_t * fps))
+        if target_idx == last_idx and last_pil is not None:
+            return last_pil
+        # Read sequentially when stepping forward within 1–6 frames (zero keyframe seek penalty!)
+        if 0 <= last_idx < target_idx <= last_idx + 6:
+            fr = None
+            ok = False
+            while last_idx < target_idx:
+                ok, fr = cap.read()
+                last_idx += 1
+                if not ok:
+                    break
+        else:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, target_idx)
             ok, fr = cap.read()
-        if not ok:
-            return None
-        return Image.fromarray(cv2.cvtColor(fr, cv2.COLOR_BGR2RGB)).convert("RGBA")
+            last_idx = target_idx
+        if not ok or fr is None:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, int(round(c0 * fps)))
+            ok, fr = cap.read()
+            last_idx = int(round(c0 * fps))
+        if not ok or fr is None:
+            return last_pil
+        pil = Image.fromarray(cv2.cvtColor(fr, cv2.COLOR_BGR2RGB)).convert("RGBA")
+        state[3] = last_idx
+        state[4] = pil
+        return pil
 
     def get(self, name: str | None) -> Image.Image | None:
         if not name:
@@ -369,10 +394,11 @@ class AssetCache:
         return out
 
     def fit_at(self, name: str | None, tw: int, th: int, t: float, mode: str = "cover",
-               accent: tuple[int, int, int] = PALETTE["green"]) -> Image.Image:
-        """Like fit(), but advances live .mp4/.webm/.mov clips smoothly at timestamp t."""
+               accent: tuple[int, int, int] = PALETTE["green"],
+               clip_start: float = 0.0, clip_end: float | None = None) -> Image.Image:
+        """Like fit(), but advances live .mp4/.webm/.mov clips sequentially with optional trim."""
         if name and self.is_video(name):
-            fr = self._video_frame(name, t)
+            fr = self._video_frame(name, t, clip_start=clip_start, clip_end=clip_end)
             if fr is not None:
                 if mode == "contain":
                     fr.thumbnail((tw, th), Image.Resampling.BILINEAR)
@@ -381,9 +407,9 @@ class AssetCache:
         return self.fit(name, tw, th, mode, accent)
 
     def close(self):
-        for cap, _, _ in self._caps.values():
+        for state in self._caps.values():
             try:
-                cap.release()
+                state[0].release()
             except Exception:
                 pass
         self._caps.clear()
@@ -850,6 +876,91 @@ def synthesize_scene_audio(scenes: list[dict], work_dir: Path, voice: str, rate:
 # ---------------------------------------------------------------------------
 # Procedural SFX + ambient documentary bed
 # ---------------------------------------------------------------------------
+PRESETS_DIR = Path(__file__).resolve().parent.parent / "presets"
+
+PLATFORM_EXPORTS: dict[str, dict[str, Any]] = {
+    "youtube": {"v_args": ["-preset", "medium", "-crf", "18"], "a_bitrate": "192k"},
+    "reel":    {"v_args": ["-preset", "fast", "-crf", "22", "-maxrate", "8000k", "-bufsize", "16000k"], "a_bitrate": "128k"},
+    "tiktok":  {"v_args": ["-preset", "fast", "-crf", "22", "-maxrate", "6000k", "-bufsize", "12000k"], "a_bitrate": "128k"},
+    "x":       {"v_args": ["-preset", "fast", "-crf", "22", "-maxrate", "5000k", "-bufsize", "10000k"], "a_bitrate": "128k"},
+    "web":     {"v_args": ["-preset", "fast", "-crf", "23", "-maxrate", "4000k", "-bufsize", "8000k"], "a_bitrate": "128k"},
+}
+
+
+def load_preset(name: str | None) -> dict[str, Any]:
+    if not name:
+        return {}
+    p = PRESETS_DIR / f"{name.lower().replace('-', '_')}.json"
+    if p.exists():
+        try:
+            return json.loads(p.read_text(encoding="utf-8-sig"))
+        except Exception:
+            pass
+    return {}
+
+
+def detect_hw_encoder() -> str | None:
+    """Detect fastest available H.264 hardware encoder (optional --hw)."""
+    try:
+        out = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True, timeout=8).stdout
+    except Exception:
+        return None
+    for enc in ("h264_nvenc", "h264_videotoolbox", "h264_qsv", "h264_amf"):
+        if enc in out:
+            return enc
+    return None
+
+
+def _fmt_srt_time(s: float) -> str:
+    ms = int(round(max(0.0, s) * 1000.0))
+    hh, rem = divmod(ms, 3_600_000)
+    mm, rem = divmod(rem, 60_000)
+    ss, mmm = divmod(rem, 1000)
+    return f"{hh:02d}:{mm:02d}:{ss:02d},{mmm:03d}"
+
+
+def write_srt(out_srt: Path, scene_starts: list[float], tts_recs: list[dict],
+              max_words: int = 6, max_chars: int = 38) -> None:
+    """Export clean toggleable .srt sidecar subtitles (for YouTube CC & post-editing)."""
+    lines: list[str] = []
+    cue = 1
+    for t0, rec in zip(scene_starts, tts_recs):
+        words = rec.get("words") or []
+        if not words:
+            continue
+        for a, b in build_caption_pages(words, max_words=max_words, max_dur_s=2.2, max_chars=max_chars):
+            st = t0 + words[a]["start"]
+            en = t0 + max(words[a]["start"] + 0.35, words[b - 1]["end"])
+            txt = " ".join(w["word"] for w in words[a:b])
+            lines.append(f"{cue}\n{_fmt_srt_time(st)} --> {_fmt_srt_time(en)}\n{txt}\n")
+            cue += 1
+    out_srt.write_text("\n".join(lines), encoding="utf-8")
+
+
+def measure_loudnorm(wav_path: Path) -> str:
+    """First pass of two-pass ffmpeg loudnorm (accurate LUFS with zero opening pump!)."""
+    try:
+        r = subprocess.run(
+            ["ffmpeg", "-i", str(wav_path), "-af", "loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json",
+             "-f", "null", "-"],
+            capture_output=True, text=True, timeout=30,
+        )
+        txt = r.stderr
+        i0, i1 = txt.rfind("{"), txt.rfind("}")
+        if i0 >= 0 and i1 > i0:
+            m = json.loads(txt[i0:i1 + 1])
+            vals = [float(m["input_i"]), float(m["input_tp"]), float(m["input_lra"]),
+                    float(m["input_thresh"]), float(m["target_offset"])]
+            if all(math.isfinite(v) for v in vals) and vals[0] > -70.0:
+                return (f"loudnorm=I=-16:TP=-1.5:LRA=11:measured_I={m['input_i']}:"
+                        f"measured_TP={m['input_tp']}:measured_LRA={m['input_lra']}:"
+                        f"measured_thresh={m['input_thresh']}:offset={m['target_offset']}:linear=true")
+            return "anull"
+    except Exception:
+        pass
+    return "loudnorm=I=-16:TP=-1.5:LRA=11"
+
+
 def build_audio_track(out_wav: Path, total_dur: float, scene_starts: list[float],
                       scene_meta: list[dict], tts_recs: list[dict],
                       enable_sfx: bool = True, enable_bed: bool = True,
@@ -858,9 +969,10 @@ def build_audio_track(out_wav: Path, total_dur: float, scene_starts: list[float]
     sr = 48000
     n = max(sr, int(total_dur * sr) + sr // 2)
     voice_bus = np.zeros(n, dtype=np.float32)
-    sfx_bus = np.zeros(n, dtype=np.float32)
+    sfx_l = np.zeros(n, dtype=np.float32)
+    sfx_r = np.zeros(n, dtype=np.float32)
 
-    # 1. Narration bus (built first so music bed can dynamically sidechain-duck under voice!)
+    # 1. Narration bus (center-anchored so speech stays razor-focused!)
     for t0, rec in zip(scene_starts, tts_recs):
         ap = rec.get("audio")
         if not ap or not Path(ap).exists():
@@ -894,15 +1006,19 @@ def build_audio_track(out_wav: Path, total_dur: float, scene_starts: list[float]
             bed = av.build_vibe_bed(n, sr, total_dur, vibe, ref_profile=ref_profile)
             bed = av.apply_sidechain_duck(bed, voice_bus, sr, duck_db=-8.0)
 
-    # 3. Transition SFX snapped exactly to cut frames
+    # 3. Stereo-panned transition SFX snapped to cut frames
     if enable_sfx:
         rng = np.random.default_rng(42)
 
-        def add_wave(start_s: float, sig: np.ndarray, gain: float = 1.0):
+        def add_wave(start_s: float, sig: np.ndarray, gain: float = 1.0, pan: float = 0.0):
             i0 = int(max(0, start_s * sr))
             i1 = min(n, i0 + len(sig))
             if i1 > i0:
-                sfx_bus[i0:i1] += sig[: i1 - i0] * gain
+                chunk = sig[: i1 - i0] * gain
+                lg = math.cos((pan + 1.0) * math.pi / 4.0)
+                rg = math.sin((pan + 1.0) * math.pi / 4.0)
+                sfx_l[i0:i1] += chunk * lg * 1.414
+                sfx_r[i0:i1] += chunk * rg * 1.414
 
         for idx, (t0, sc) in enumerate(zip(scene_starts, scene_meta)):
             if idx == 0:
@@ -910,6 +1026,7 @@ def build_audio_track(out_wav: Path, total_dur: float, scene_starts: list[float]
                 add_wave(0.02, np.sin(2 * np.pi * (85 * np.exp(-lt * 6)) * lt) * np.exp(-lt * 8), 0.16)
                 continue
             tr = sc.get("transition", "split_invert")
+            pan_dir = -0.55 if "left" in tr else (0.55 if "right" in tr else 0.0)
             if tr in ("split_invert", "whip_left", "whip_right", "stretch_cut", "ink_splatter", "torn_wipe",
                       "push_left", "push_up", "zoom_blur"):
                 dur = 0.24
@@ -919,32 +1036,38 @@ def build_audio_track(out_wav: Path, total_dur: float, scene_starts: list[float]
                 smooth = np.convolve(noise, np.ones(k) / k, mode="same")
                 whoosh = smooth * np.sin(np.pi * lt / dur) ** 1.4
                 sub = np.sin(2 * np.pi * (110 * np.exp(-lt * 9)) * lt) * np.exp(-lt * 12)
-                add_wave(max(0.0, t0 - 0.10), whoosh, 0.22 if tr == "torn_wipe" else 0.26)
-                add_wave(t0, sub, 0.15)
+                add_wave(max(0.0, t0 - 0.10), whoosh, 0.22 if tr == "torn_wipe" else 0.26, pan=pan_dir)
+                add_wave(t0, sub, 0.15, pan=0.0)
             elif tr == "glitch_invert":
                 dur = 0.14
                 lt = np.linspace(0, dur, int(dur * sr), endpoint=False)
                 chirp = np.sign(np.sin(2 * np.pi * (320 + 1800 * lt / dur) * lt)) * np.exp(-lt * 18)
-                add_wave(t0 - 0.02, chirp.astype(np.float32), 0.08)
+                add_wave(t0 - 0.02, chirp.astype(np.float32), 0.08, pan=0.25)
             elif tr == "flash_white":
                 dur = 0.10
                 lt = np.linspace(0, dur, int(dur * sr), endpoint=False)
                 tick = np.sin(2 * np.pi * 1200 * lt) * np.exp(-lt * 35)
-                add_wave(t0, tick.astype(np.float32), 0.10)
+                add_wave(t0, tick.astype(np.float32), 0.10, pan=0.0)
 
             if sc.get("type") in ("stat_slam", "tile_slam"):
                 dur = 0.42
                 lt = np.linspace(0, dur, int(dur * sr), endpoint=False)
                 boom = np.sin(2 * np.pi * (95 * np.exp(-lt * 7)) * lt) * np.exp(-lt * 7)
-                add_wave(t0 + 0.02, boom.astype(np.float32), 0.22)
+                add_wave(t0 + 0.02, boom.astype(np.float32), 0.22, pan=0.0)
 
-    mix = voice_bus + bed + sfx_bus
-    peak = float(np.max(np.abs(mix))) if len(mix) else 1.0
+    # Subtle Haas stereo widening on music bed (~11 ms offset on R) while voice stays dead-center!
+    shift = int(0.011 * sr)
+    bed_r = np.roll(bed, shift)
+    bed_r[:shift] = 0.0
+    left = voice_bus + bed + sfx_l
+    right = voice_bus + bed_r + sfx_r
+    stereo = np.stack([left, right], axis=1)
+    peak = float(np.max(np.abs(stereo))) if stereo.size else 1.0
     if peak > 0.95:
-        mix = np.tanh(mix / peak * 1.15) * 0.92
-    pcm16 = np.clip(mix * 32767.0, -32768, 32767).astype(np.int16)
+        stereo = np.tanh(stereo / peak * 1.15) * 0.92
+    pcm16 = np.clip(stereo * 32767.0, -32768, 32767).astype(np.int16)
     with wave.open(str(out_wav), "wb") as w:
-        w.setnchannels(1)
+        w.setnchannels(2)
         w.setsampwidth(2)
         w.setframerate(sr)
         w.writeframes(pcm16.tobytes())
@@ -954,15 +1077,24 @@ def build_audio_track(out_wav: Path, total_dur: float, scene_starts: list[float]
 # Scene Renderers (returns RGB numpy uint8 array HxWx3)
 # ---------------------------------------------------------------------------
 class Renderer:
-    def __init__(self, w: int, h: int, fps: int, assets: AssetCache, global_accent: str = "green"):
+    def __init__(self, w: int, h: int, fps: int, assets: AssetCache, global_accent: str = "green",
+                 preset: dict[str, Any] | None = None):
         self.w = w
         self.h = h
         self.fps = fps
         self.assets = assets
         self.global_accent = global_accent
+        self.preset = preset or {}
         self.s = min(w / 1920.0, h / 1080.0)  # Scale factor relative to 1080p
         self.is_vertical = h > w
-        self.vig = make_vignette(w, h, 0.45)
+        vig_strength = float(self.preset.get("vignette", 0.45))
+        self.vig = make_vignette(w, h, vig_strength)
+        self.use_grain = bool(self.preset.get("grain", True))
+        self.use_frame_border = bool(self.preset.get("frame_border", True))
+        self.wiggle_amp = float(self.preset.get("wiggle", 0.0))
+        self.sudden_breaks = bool(self.preset.get("sudden_breaks", False))
+        self.cap_max_words = int(self.preset.get("caption_max_words", 6))
+        self.cap_max_chars = int(self.preset.get("caption_max_chars", 38))
         self.dark_grid = draw_grid_bg(w, h, PALETTE["blueprint"], (24, 34, 48), int(64 * self.s), paper_tex=False)
         self.paper_grid = draw_grid_bg(w, h, PALETTE["paper"], (210, 206, 196), int(64 * self.s), paper_tex=True)
         self.paper_bg = make_paper_texture(w, h, PALETTE["paper"], seed=19)
@@ -982,7 +1114,7 @@ class Renderer:
         arr = np.asarray(img.convert("RGB"), dtype=np.uint8)
         if add_vig:
             arr = cv2.multiply(arr, self._vig_3, scale=1.0 / 255.0)
-        if grain:
+        if grain and self.use_grain:
             arr = np.clip(arr.astype(np.int16) + self._grain, 0, 255).astype(np.uint8)
         return arr
 
@@ -995,7 +1127,7 @@ class Renderer:
         fn = getattr(self, f"scene_{stype}", self.scene_media_showcase)
         frame = fn(sc, t, p, dur, accent)
 
-        if stype not in ("stat_slam", "media_showcase"):
+        if stype not in ("stat_slam", "media_showcase") and self.use_frame_border:
             # Crisp editorial poster border & registration marks
             f_img = Image.fromarray(frame)
             is_dark = stype not in ("article_highlight",) and not (
@@ -1004,6 +1136,20 @@ class Renderer:
             draw_editorial_frame(ImageDraw.Draw(f_img), self.w, self.h, self.s, is_dark=is_dark,
                                  accent=accent if stype in ("title_echo", "halftone_dossier", "diagram_rays") else None)
             frame = np.asarray(f_img, dtype=np.uint8)
+
+        # Funky preset signature: subtle high-speed micro-wiggle & sudden 2-frame freeze/punch breaks!
+        if self.wiggle_amp > 0.0 and stype not in ("diagram_flow", "diagram_rays"):
+            ang = math.sin(t * 9.5) * 1.15 * self.wiggle_amp
+            dy = int(math.sin(t * 14.0) * 5.0 * self.s * self.wiggle_amp)
+            zoom = 1.035
+            if self.sudden_breaks and (0.48 < p < 0.515 or 0.80 < p < 0.835):
+                # Sudden crisp zoom-punch break!
+                zoom = 1.10
+                ang = -ang * 1.6
+            M = cv2.getRotationMatrix2D((self.w / 2.0, self.h / 2.0), ang, zoom)
+            M[1, 2] += dy
+            frame = cv2.warpAffine(frame, M, (self.w, self.h), flags=cv2.INTER_LINEAR,
+                                   borderMode=cv2.BORDER_REFLECT_101)
 
         if show_captions and words and stype not in ("scramble_text",):
             frame = self._overlay_captions(frame, words, t, accent)
@@ -1016,7 +1162,8 @@ class Renderer:
         for i, wd in enumerate(words):
             if t >= wd["start"] - 0.04:
                 active_idx = i
-        pages = build_caption_pages(words, max_words=6, max_dur_s=1.65)
+        pages = build_caption_pages(words, max_words=self.cap_max_words, max_dur_s=1.65,
+                                    max_chars=self.cap_max_chars)
         start_i, end_i = next(((a, b) for a, b in pages if a <= active_idx < b), (0, len(words)))
         chunk = words[start_i:end_i]
         if not chunk:
@@ -1025,7 +1172,7 @@ class Renderer:
         img = Image.fromarray(frame).convert("RGBA")
         ov = Image.new("RGBA", (self.w, self.h), (0, 0, 0, 0))
         d = ImageDraw.Draw(ov)
-        fnt_px = int(33 * self.s)
+        fnt_px = int(33 * self.s * (1.42 if (self.is_vertical and self.wiggle_amp > 0) else 1.0))
         fnt = get_font("body", fnt_px)
         space = int(15 * self.s)
         widths = [d.textlength(c["word"], font=fnt) for c in chunk]
@@ -1125,7 +1272,7 @@ class Renderer:
         # Left display title drawn LAST (ALWAYS 100% visible on top!)
         title = sc.get("title", "DEMO")
         sub = sc.get("subtitle", "")
-        f_big = get_font("display", int(126 * self.s))
+        f_big = get_font("display", int(126 * self.s * (1.45 if (self.is_vertical and self.wiggle_amp > 0) else 1.0)))
         f_sub = get_font("mono", int(26 * self.s))
         left_x = int(self.w * 0.075)
         lines = wrap_text(d, title, f_big, int(self.w * (0.42 if not self.is_vertical else 0.84)))
@@ -1241,7 +1388,9 @@ class Renderer:
         img_w = self.w - margin_x * 2
         img_h = max(int(180 * self.s), int(self.h * 0.77) - img_y)
         media_name = sc.get("clip") or sc.get("image")
-        hero = self.assets.fit_at(media_name, img_w, img_h, t, "cover", hl_col).convert("RGB")
+        hero = self.assets.fit_at(media_name, img_w, img_h, t, "cover", hl_col,
+                                  clip_start=sc.get("clip_start", 0.0),
+                                  clip_end=sc.get("clip_end")).convert("RGB")
         # Gentle push-in inside the clipping
         z = 1.0 + 0.07 * p
         zh_im = hero.resize((int(img_w * z), int(img_h * z)), Image.Resampling.BILINEAR)
@@ -1306,7 +1455,9 @@ class Renderer:
         cfx, cfy = (self.w - cfw) // 2, fy + (fh - cfh) // 2
 
         if self.assets.is_video(img_name):
-            card = self.assets.fit_at(img_name, fw, fh, t, "cover", accent).convert("RGB")
+            card = self.assets.fit_at(img_name, fw, fh, t, "cover", accent,
+                                      clip_start=sc.get("clip_start", 0.0),
+                                      clip_end=sc.get("clip_end")).convert("RGB")
         else:
             card = self._cached(("mf_card", img_name, fw, fh),
                                 lambda: self.assets.fit(img_name, fw, fh, "cover", accent).convert("RGB"))
@@ -1590,7 +1741,9 @@ class Renderer:
             x = pad_x + i * (card_w + gap) + int((1 - ep) * 140 * self.s)
             img_name = c.get("clip") or c.get("image")
             if self.assets.is_video(img_name):
-                raw_vid = self.assets.fit_at(img_name, card_w, card_h, max(0.0, t - enter_t), "cover", accent).convert("RGB")
+                raw_vid = self.assets.fit_at(img_name, card_w, card_h, max(0.0, t - enter_t), "cover", accent,
+                                             clip_start=c.get("clip_start", 0.0),
+                                             clip_end=c.get("clip_end")).convert("RGB")
                 if i != active_slot:
                     photo = Image.eval(ImageOps.grayscale(raw_vid).convert("RGB"), lambda v: int(v * 0.36))
                 else:
@@ -1694,7 +1847,9 @@ class Renderer:
     # --- Scene 11: media_showcase (V1 0:06, V2 0:16.5, 0:40 + Ken Burns + live MP4 clips!) ---
     def scene_media_showcase(self, sc, t, p, dur, accent):
         media_name = sc.get("clip") or sc.get("image")
-        base = self.assets.fit_at(media_name, self.w, self.h, t, "cover", accent).convert("RGB")
+        base = self.assets.fit_at(media_name, self.w, self.h, t, "cover", accent,
+                                  clip_start=sc.get("clip_start", 0.0),
+                                  clip_end=sc.get("clip_end")).convert("RGB")
         z = 1.0 + 0.08 * ease_in_out_cubic(p)
         zw, zh = int(self.w * z), int(self.h * z)
         zoomed = base.resize((zw, zh), Image.Resampling.BILINEAR)
@@ -1934,9 +2089,14 @@ def validate_storyboard(sb: dict) -> list[str]:
 # Main render pipeline
 # ---------------------------------------------------------------------------
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Render storyboard.json (or project folder) to 24fps MP4.")
+    ap = argparse.ArgumentParser(description="Render storyboard.json (or project folder) to MP4.")
     ap.add_argument("storyboard", help="Path to storyboard.json or a folder containing it")
     ap.add_argument("output", nargs="?", help="Output .mp4 path (defaults to <folder>/output.mp4)")
+    ap.add_argument("--preset", choices=["minimal", "funky", "high_impact", "business"],
+                    help="Override preset (minimal | funky | high_impact | business)")
+    ap.add_argument("--platform", choices=list(PLATFORM_EXPORTS.keys()), default="youtube",
+                    help="Export target preset (youtube | reel | tiktok | x | web)")
+    ap.add_argument("--hw", action="store_true", help="Auto-use GPU H.264 encoder if available")
     ap.add_argument("--preview", action="store_true", help="Fast half-res preview")
     ap.add_argument("--no-tts", action="store_true", help="Skip edge-tts narration")
     ap.add_argument("--no-sfx", action="store_true", help="Skip procedural SFX/ambient bed")
@@ -1953,18 +2113,28 @@ def main() -> int:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     sb = json.loads(sb_path.read_text(encoding="utf-8-sig"))
 
-    aspect = sb.get("aspect", "16:9")
+    # Apply modular preset defaults (explicit storyboard keys always win!)
+    preset_name = args.preset or sb.get("preset") or "high_impact"
+    preset = load_preset(preset_name)
+    if preset:
+        print(f"Preset: {preset.get('label', preset_name)} ({preset_name})", flush=True)
+
+    aspect = sb.get("aspect") or preset.get("aspect", "16:9")
     if aspect == "9:16":
         w, h = (540, 960) if args.preview else (1080, 1920)
+    elif aspect == "1:1":
+        w, h = (540, 540) if args.preview else (1080, 1080)
+    elif aspect == "4:5":
+        w, h = (540, 675) if args.preview else (1080, 1350)
     else:
         w, h = (960, 540) if args.preview else (1920, 1080)
-    fps = int(sb.get("fps", 30))
+    fps = int(sb.get("fps") or preset.get("fps", 30))
     voice = sb.get("voice", "en-US-AndrewMultilingualNeural")
     rate = sb.get("voice_rate", "+8%")
     show_captions = bool(sb.get("captions", True))
-    accent = sb.get("accent", "green")
+    accent = sb.get("accent") or preset.get("accent", "green")
     global ACTIVE_FONT_PAIR
-    ACTIVE_FONT_PAIR = sb.get("font_pair", "swiss")
+    ACTIVE_FONT_PAIR = sb.get("font_pair") or preset.get("font_pair", "swiss")
     enable_bed = bool(sb.get("music", True)) and not args.no_sfx
 
     base_dir = sb_path.parent
@@ -1993,11 +2163,20 @@ def main() -> int:
         except Exception as e:
             print(f"  [warn] audio_ref skipped: {e}", file=sys.stderr)
 
-    vibe_cfg = str(sb.get("vibe", "auto")).lower()
+    vibe_cfg = str(sb.get("vibe") or preset.get("vibe") or "auto").lower()
     if vibe_cfg == "auto" or vibe_cfg not in av.VIBE_PROFILES:
         vibe = ref_profile["vibe"] if ref_profile else av.detect_storyboard_vibe(sb)
     else:
         vibe = vibe_cfg
+
+    # Fill missing per-scene shape/transition from preset pools for cohesive look
+    p_shapes = preset.get("shapes") or []
+    p_trans = preset.get("transitions") or []
+    for idx_s, sc in enumerate(scenes):
+        if p_shapes and "shape" not in sc:
+            sc["shape"] = p_shapes[idx_s % len(p_shapes)]
+        if idx_s > 0 and p_trans and "transition" not in sc:
+            sc["transition"] = p_trans[(idx_s - 1) % len(p_trans)]
 
     music_raw = sb.get("music_track")
     music_track = None
@@ -2037,26 +2216,45 @@ def main() -> int:
     (work_dir / "timeline.json").write_text(json.dumps(timeline, indent=2), encoding="utf-8")
 
     wav_path = work_dir / "mix.wav"
-    print(f"Building audio track ({total_dur:.1f}s)...", flush=True)
+    print(f"Building stereo audio track ({total_dur:.1f}s)...", flush=True)
     build_audio_track(wav_path, total_dur, scene_starts, scenes, tts_recs,
                       enable_sfx=not args.no_sfx, enable_bed=enable_bed,
                       vibe=vibe, music_track=music_track, ref_profile=ref_profile)
 
-    # Pipe raw RGB24 frames straight to ffmpeg for speed and zero disk clutter
+    # Export clean .srt sidecar subtitles (toggleable CC on YouTube / post-edit!)
+    srt_path = out_path.with_suffix(".srt")
+    write_srt(srt_path, scene_starts, tts_recs,
+              max_words=int(preset.get("caption_max_words", 6)),
+              max_chars=int(preset.get("caption_max_chars", 38)))
+
+    # Two-pass loudnorm (accurate -16 LUFS, zero opening pump) + BT.709 color tags + platform preset!
+    loud_filter = measure_loudnorm(wav_path)
+    plat = PLATFORM_EXPORTS.get(args.platform, PLATFORM_EXPORTS["youtube"])
+    hw_enc = detect_hw_encoder() if args.hw else None
+    if hw_enc:
+        v_codec = ["-c:v", hw_enc, "-b:v", "6000k" if args.platform in ("x", "web") else "10000k"]
+    elif args.preview:
+        v_codec = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+                   "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709"]
+    else:
+        v_codec = ["-c:v", "libx264", *plat["v_args"],
+                   "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709"]
+
     cmd = [
         "ffmpeg", "-y", "-v", "error",
         "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", str(fps), "-i", "-",
         "-i", str(wav_path),
-        "-c:v", "libx264", "-preset", "veryfast" if args.preview else "fast",
-        "-crf", "23" if args.preview else "20", "-pix_fmt", "yuv420p",
-        "-af", "loudnorm=I=-16:TP=-1.5:LRA=11",
-        "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart",
+        *v_codec, "-pix_fmt", "yuv420p",
+        "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
+        "-af", loud_filter,
+        "-c:a", "aac", "-b:a", plat["a_bitrate"], "-ar", "48000", "-ac", "2",
+        "-shortest", "-movflags", "+faststart",
         str(out_path),
     ]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
-    renderer = Renderer(w, h, fps, AssetCache(assets_dir), global_accent=accent)
+    renderer = Renderer(w, h, fps, AssetCache(assets_dir), global_accent=accent, preset=preset)
 
-    print(f"Rendering {len(scenes)} scenes at {w}x{h} @ {fps}fps -> {out_path.name}", flush=True)
+    print(f"Rendering {len(scenes)} scenes [{args.platform}/{hw_enc or 'libx264'}] {w}x{h} @ {fps}fps -> {out_path.name}", flush=True)
     prev_tail: np.ndarray | None = None
     frames_written = 0
     qa_tiles: list[tuple[str, np.ndarray]] = []
@@ -2111,7 +2309,7 @@ def main() -> int:
 
     size_mb = out_path.stat().st_size / (1024 * 1024)
     print(f"DONE: {out_path} ({frames_written} frames, {total_dur:.2f}s, {size_mb:.2f} MB)", flush=True)
-    print(f"QA:   {work_dir / 'qa_sheet.jpg'} | {work_dir / 'poster.png'} | {work_dir / 'timeline.json'}", flush=True)
+    print(f"QA:   {work_dir / 'qa_sheet.jpg'} | {work_dir / 'poster.png'} | {srt_path.name} | {work_dir / 'timeline.json'}", flush=True)
     return 0
 
 

@@ -1,0 +1,20 @@
+{
+  "name": "funky",
+  "label": "Funky",
+  "summary": "Tall condensed wiggling type, fast energetic cuts, sudden freeze-break punches, vibrant shapes.",
+  "aspect": "9:16",
+  "fps": 30,
+  "font_pair": "brutalist",
+  "accent": "yellow",
+  "vibe": "hype",
+  "motion": "funky",
+  "shapes": ["wafer", "diamond", "pill", "circle"],
+  "transitions": ["whip_left", "whip_right", "glitch_invert", "ink_splatter"],
+  "caption_max_words": 3,
+  "caption_max_chars": 22,
+  "grain": true,
+  "vignette": 0.35,
+  "frame_border": true,
+  "wiggle": 1.0,
+  "sudden_breaks": true
+}

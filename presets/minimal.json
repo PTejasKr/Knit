@@ -1,0 +1,20 @@
+{
+  "name": "minimal",
+  "label": "Minimal",
+  "summary": "Clean airy spacing, soft smooth motion, lesser on-screen text, calm authoritative tone.",
+  "aspect": "16:9",
+  "fps": 30,
+  "font_pair": "editorial",
+  "accent": "cyan",
+  "vibe": "calm",
+  "motion": "clean",
+  "shapes": ["circle", "arch", "rect"],
+  "transitions": ["fade", "zoom_blur", "push_up"],
+  "caption_max_words": 4,
+  "caption_max_chars": 28,
+  "grain": false,
+  "vignette": 0.25,
+  "frame_border": false,
+  "wiggle": 0.0,
+  "sudden_breaks": false
+}
