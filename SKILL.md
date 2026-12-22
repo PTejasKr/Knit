@@ -29,6 +29,7 @@ Before generating, ask **one concise question** with **Aspect Ratio first and fo
 | `modules/backdrops.json` | `dark`, `blueprint`, `paper`, `slate`, `cream` (grid, fiber texture, vignette, grain) |
 | `modules/transitions.json` | All 12 transitions + `cut` durations, style tags, and SFX mapping |
 | `modules/carousels.json` | `compare_cards`, `tile_slam`, and `diagram_flow` spacing, shapes, and dimming |
+| `modules/fonts.json` | 7 curated + saved custom font pairs, unlisted-font taxonomy, pairing/clash rules & 6 kinetic editing techniques (`scripts/font_pairing.py`) |
 
 **Rule override & handover:** Always follow the chosen format's module rules by default. If visual QA (`.render_cache/qa_sheet.jpg` or `--preview --safe-zones`) shows a subject sitting oddly or clipped, override just that scene (`caption_y`, `caption_x`, `focus_x`, `focus_y`, `shape`). **Always run a clean final render (never `--safe-zones`) and hand over the finalized MP4 path, resolution, fps, duration, size, and `.srt` sidecar.**
 
@@ -39,6 +40,7 @@ If the user pastes a 2–3 page brief, **compress it** to a 5–8 beat outline (
 1. **Gather assets, capture live UI, fetch CC web images, or grab 3D renders** into `<video_dir>/assets/`:
    ```bash
    python "<SKILL_DIR>/scripts/extract_assets.py" "<project_dir>" "<video_dir>" --extract-frames
+   python "<SKILL_DIR>/scripts/generate_images.py" --storyboard "<video_dir>/storyboard.json" --qa-continuity --match-tone 0.30
    python "<SKILL_DIR>/scripts/fetch_images.py" "<search query>" "<video_dir>" --count 3
    python "<SKILL_DIR>/scripts/capture_ui.py" "http://localhost:3000" "<video_dir>" --discover
    python "<SKILL_DIR>/scripts/capture_ui.py" "http://localhost:3000" "<video_dir>" --record
@@ -54,7 +56,7 @@ If the user pastes a 2–3 page brief, **compress it** to a 5–8 beat outline (
    ```bash
    python "<SKILL_DIR>/scripts/render_video.py" "<video_dir>" --preset high_impact --platform youtube
    ```
-   Flags: `--preset minimal|funky|high_impact|business`, `--platform youtube|reel|tiktok|x|web`, `--tts-engine auto|edge|offline|none` (auto falls back to local OS speech; **fails loudly by default with exit code 2** if all TTS fails), `--allow-silent-tts`, `--allow-placeholders` (missing images fail exit code 3 by default), `--lenient` (warn instead of failing on unknown scene/transition/font_pair), `--hw`, `--preview`, `--safe-zones`, `--no-tts`, `--no-sfx`.
+   Flags: `--preset minimal|funky|high_impact|business`, `--platform youtube|reel|tiktok|x|web`, `--image-engine auto|nano_banana|imagen|fal|wikimedia|procedural`, `--image-model nano_banana_3|nano_banana_pro|nano_banana_2|nano_banana_1`, `--visual-style <style>`, `--qa-continuity`, `--match-tone <0.0-1.0>`, `--no-gen`, `--tts-engine auto|edge|offline|none` (auto falls back to local OS speech; **fails loudly by default with exit code 2** if all TTS fails), `--allow-silent-tts`, `--allow-placeholders` (missing images fail exit code 3 by default), `--lenient` (warn instead of failing on unknown scene/transition/font_pair), `--hw`, `--preview`, `--safe-zones`, `--no-tts`, `--no-sfx`.
 
 ## Compact `storyboard.json` Schema
 
@@ -74,7 +76,9 @@ If the user pastes a 2–3 page brief, **compress it** to a 5–8 beat outline (
 
 ## Options
 
-- **Aspects:** `16:9` (`landscape`/`horizontal`), `9:16` (`portrait`/`vertical`), `4:5` (`feed`), `1:1` (`square`). **Debug overlay:** `--preview --safe-zones` (auto-disabled on final export!). **Fonts (`"font_pair"`):** `swiss`, `editorial`, `brutalist` (bundled SIL OFL).
+- **Aspects:** `16:9` (`landscape`/`horizontal`), `9:16` (`portrait`/`vertical`), `4:5` (`feed`), `1:1` (`square`). **Debug overlay:** `--preview --safe-zones` (auto-disabled on final export!).
+- **Fonts & Dynamic Pairing (`"font_pair"` / `"fonts"`, see `references/typography_guide.md`):** Built-in `swiss`, `editorial`, `brutalist`, `cinema_noir`, `tech_mono`, `retro_poster`, `humanist_calm` (10 bundled SIL-OFL fonts incl. Devanagari fallback) — **or pass any unlisted OS/bundled font** (`"Georgia"`, `"Georgia+Calibri"`, or `{"name": "brand", "display": "Bodoni MT", "body": "Segoe UI", "save": true}`) to auto-classify, check contrast clashes, synthesize a 7-role pair on the fly, and optionally save into `modules/fonts.json`.
+- **Visual Craft & Head-Tail Continuity (`scripts/generate_images.py`, `presets/visual_styles.json`, `references/visual_craft_guide.md`):** Add `"world_bible"` + `"subjects"` anchors and per-scene `"image_prompt"` / `"visual"` (`role`: `anchor|head|bridge|tail`, `delta`, `chain_from_prev`, `perspective`, `lighting`, `harmony`). Supports Nano Banana (`nano_banana_3`/`pro`/`2`/`1`), Imagen, Fal, Wikimedia, and offline `procedural` perspective/oil-impasto plates, plus zero-token OpenCV/LAB Continuity QA (`--qa-continuity`) and subtle LAB tone harmonization (`--match-tone`).
 - **Audio (`references/audio_vibe_guide.md`):** `"vibe"` (`auto`/`curiosity`/`investigative`/`hype`/`calm`), optional `"audio_ref"` (matches energy/rate/brightness), optional `"music_track"` (vibe-EQ + stereo widening + sidechain ducking).
 - **Shapes (`"shape"`):** `circle`, `hex`, `octagon`, `wafer`, `arch`, `pill`, `diamond`, `torn`, `rect` (+ auto-preserved PNG alpha).
 - **Transitions:** `split_invert`, `torn_wipe`, `push_left`, `push_up`, `zoom_blur`, `glitch_invert`, `ink_splatter`, `stretch_cut`, `whip_left`, `whip_right`, `flash_white`, `fade`, `cut`.

@@ -1,0 +1,1046 @@
+{
+  "_comment": "Addressable Font Pairing & Kinetic Typography Module for Knit. Preserves built-in pairs (swiss, editorial, brutalist), adds curated styles, encodes first-principles classification & pairing rules for unlisted fonts, and stores user-learned pairs under custom_pairings.",
+  "editing_techniques": {
+    "kinetic_impact": {
+      "label": "Kinetic Impact Slam",
+      "scale_ratio": 3.2,
+      "display_tracking_em": -0.03,
+      "meta_tracking_em": 0.08,
+      "display_case": "upper",
+      "meta_case": "upper",
+      "leading_display": 0.94,
+      "leading_body": 1.24,
+      "max_words_hero": 4,
+      "caption_max_words": 5,
+      "motion_style": "snap_spring_slam",
+      "note": "Tight negative tracking holds big compressed glyphs together; wide tracked mono labels create instant scale contrast."
+    },
+    "editorial_authority": {
+      "label": "Editorial Documentary",
+      "scale_ratio": 2.4,
+      "display_tracking_em": -0.015,
+      "meta_tracking_em": 0.1,
+      "display_case": "title",
+      "meta_case": "upper",
+      "leading_display": 1.06,
+      "leading_body": 1.32,
+      "max_words_hero": 6,
+      "caption_max_words": 6,
+      "motion_style": "masked_baseline_rise",
+      "note": "High-contrast serif display evokes trust & prestige; calm neo-grotesk body keeps captions readable at speed."
+    },
+    "brutalist_poster": {
+      "label": "Brutalist Poster / Street",
+      "scale_ratio": 3.5,
+      "display_tracking_em": -0.04,
+      "meta_tracking_em": 0.06,
+      "display_case": "upper",
+      "meta_case": "upper",
+      "leading_display": 0.92,
+      "leading_body": 1.2,
+      "max_words_hero": 3,
+      "caption_max_words": 4,
+      "motion_style": "whip_freeze_punch",
+      "note": "Oversized wide/quirky display faces paired with rigid mono captions create deliberate friction & viral energy."
+    },
+    "minimal_calm": {
+      "label": "Airy Minimal / Calm",
+      "scale_ratio": 2.0,
+      "display_tracking_em": -0.01,
+      "meta_tracking_em": 0.12,
+      "display_case": "sentence",
+      "meta_case": "upper",
+      "leading_display": 1.14,
+      "leading_body": 1.4,
+      "max_words_hero": 5,
+      "caption_max_words": 4,
+      "motion_style": "soft_fade_drift",
+      "note": "Generous breathing room, lower weight contrast, and calm tracking reduce cognitive load during tutorials."
+    },
+    "technical_precision": {
+      "label": "Blueprint / Dev Precision",
+      "scale_ratio": 2.2,
+      "display_tracking_em": -0.02,
+      "meta_tracking_em": 0.05,
+      "display_case": "upper",
+      "meta_case": "upper",
+      "leading_display": 1.02,
+      "leading_body": 1.3,
+      "max_words_hero": 5,
+      "caption_max_words": 6,
+      "motion_style": "scramble_decode_lock",
+      "note": "Tabular monospace alignment prevents jitter during live stat/code transitions and anchors engineering rigor."
+    },
+    "cinema_noir": {
+      "label": "Investigative / Cinema Noir",
+      "scale_ratio": 2.8,
+      "display_tracking_em": 0.02,
+      "meta_tracking_em": 0.14,
+      "display_case": "upper",
+      "meta_case": "upper",
+      "leading_display": 1.05,
+      "leading_body": 1.3,
+      "max_words_hero": 4,
+      "caption_max_words": 5,
+      "motion_style": "slow_reveal_invert",
+      "note": "Slightly widened uppercase tracking on authoritative serif/gothic headers evokes archival dossiers and film titles."
+    }
+  },
+  "pairings": {
+    "swiss": {
+      "label": "Swiss Neo-Grotesk (Default)",
+      "principle": "Geometric grotesk display + ultra-legible neo-grotesk body + tabular coding mono.",
+      "best_for": [
+        "high_impact",
+        "tech",
+        "explainer",
+        "ai"
+      ],
+      "technique": "kinetic_impact",
+      "roles": {
+        "impact": [
+          [
+            "Anton-Regular.ttf",
+            null
+          ]
+        ],
+        "display": [
+          [
+            "SpaceGrotesk-Bold.ttf",
+            [
+              700
+            ]
+          ],
+          [
+            "Anton-Regular.ttf",
+            null
+          ]
+        ],
+        "body": [
+          [
+            "Inter-Bold.ttf",
+            [
+              28,
+              700
+            ]
+          ]
+        ],
+        "regular": [
+          [
+            "Inter-Bold.ttf",
+            [
+              18,
+              450
+            ]
+          ]
+        ],
+        "serif": [
+          [
+            "PlayfairDisplay-Bold.ttf",
+            [
+              800
+            ]
+          ]
+        ],
+        "gothic": [
+          [
+            "UnifrakturMaguntia-Book.ttf",
+            null
+          ]
+        ],
+        "mono": [
+          [
+            "JetBrainsMono-Bold.ttf",
+            [
+              700
+            ]
+          ],
+          [
+            "SpaceMono-Bold.ttf",
+            null
+          ]
+        ]
+      }
+    },
+    "editorial": {
+      "label": "Editorial Serif + Grotesk",
+      "principle": "High-contrast transitional/didone serif headlines balanced by neutral Inter body & Space Mono labels.",
+      "best_for": [
+        "business",
+        "minimal",
+        "finance",
+        "research",
+        "news"
+      ],
+      "technique": "editorial_authority",
+      "roles": {
+        "impact": [
+          [
+            "BebasNeue-Regular.ttf",
+            null
+          ],
+          [
+            "Anton-Regular.ttf",
+            null
+          ]
+        ],
+        "display": [
+          [
+            "PlayfairDisplay-Bold.ttf",
+            [
+              800
+            ]
+          ]
+        ],
+        "body": [
+          [
+            "Inter-Bold.ttf",
+            [
+              28,
+              700
+            ]
+          ]
+        ],
+        "regular": [
+          [
+            "Inter-Bold.ttf",
+            [
+              18,
+              450
+            ]
+          ]
+        ],
+        "serif": [
+          [
+            "PlayfairDisplay-Bold.ttf",
+            [
+              700
+            ]
+          ]
+        ],
+        "gothic": [
+          [
+            "UnifrakturMaguntia-Book.ttf",
+            null
+          ]
+        ],
+        "mono": [
+          [
+            "SpaceMono-Bold.ttf",
+            null
+          ]
+        ]
+      }
+    },
+    "brutalist": {
+      "label": "Brutalist Expressive",
+      "principle": "Wide quirky expressive Syne display + heavy Anton stats + utilitarian Inter/SpaceMono contrast.",
+      "best_for": [
+        "funky",
+        "launch",
+        "social",
+        "reels"
+      ],
+      "technique": "brutalist_poster",
+      "roles": {
+        "impact": [
+          [
+            "Anton-Regular.ttf",
+            null
+          ]
+        ],
+        "display": [
+          [
+            "Syne-ExtraBold.ttf",
+            [
+              800
+            ]
+          ]
+        ],
+        "body": [
+          [
+            "Inter-Bold.ttf",
+            [
+              28,
+              700
+            ]
+          ]
+        ],
+        "regular": [
+          [
+            "Inter-Bold.ttf",
+            [
+              18,
+              450
+            ]
+          ]
+        ],
+        "serif": [
+          [
+            "PlayfairDisplay-Bold.ttf",
+            [
+              800
+            ]
+          ]
+        ],
+        "gothic": [
+          [
+            "UnifrakturMaguntia-Book.ttf",
+            null
+          ]
+        ],
+        "mono": [
+          [
+            "SpaceMono-Bold.ttf",
+            null
+          ]
+        ]
+      }
+    },
+    "cinema_noir": {
+      "label": "Cinema Noir & Dossier",
+      "principle": "Tall austere Bebas Neue stats + gothic dossier titles + classic Playfair serif + crisp Inter captions.",
+      "best_for": [
+        "high_impact",
+        "investigative",
+        "documentary",
+        "security"
+      ],
+      "technique": "cinema_noir",
+      "roles": {
+        "impact": [
+          [
+            "BebasNeue-Regular.ttf",
+            null
+          ]
+        ],
+        "display": [
+          [
+            "PlayfairDisplay-Bold.ttf",
+            [
+              800
+            ]
+          ]
+        ],
+        "body": [
+          [
+            "Inter-Bold.ttf",
+            [
+              28,
+              700
+            ]
+          ]
+        ],
+        "regular": [
+          [
+            "Inter-Bold.ttf",
+            [
+              18,
+              450
+            ]
+          ]
+        ],
+        "serif": [
+          [
+            "PlayfairDisplay-Bold.ttf",
+            [
+              700
+            ]
+          ]
+        ],
+        "gothic": [
+          [
+            "UnifrakturMaguntia-Book.ttf",
+            null
+          ]
+        ],
+        "mono": [
+          [
+            "JetBrainsMono-Bold.ttf",
+            [
+              700
+            ]
+          ]
+        ]
+      }
+    },
+    "tech_mono": {
+      "label": "Engineering Mono + Grotesk",
+      "principle": "Tabular monospace authority for developer tools, terminals, physics, and blueprint diagrams.",
+      "best_for": [
+        "developer",
+        "physics",
+        "blueprint",
+        "cli"
+      ],
+      "technique": "technical_precision",
+      "roles": {
+        "impact": [
+          [
+            "Anton-Regular.ttf",
+            null
+          ]
+        ],
+        "display": [
+          [
+            "JetBrainsMono-Bold.ttf",
+            [
+              700
+            ]
+          ],
+          [
+            "SpaceGrotesk-Bold.ttf",
+            [
+              700
+            ]
+          ]
+        ],
+        "body": [
+          [
+            "Inter-Bold.ttf",
+            [
+              28,
+              700
+            ]
+          ]
+        ],
+        "regular": [
+          [
+            "Inter-Bold.ttf",
+            [
+              18,
+              450
+            ]
+          ]
+        ],
+        "serif": [
+          [
+            "PlayfairDisplay-Bold.ttf",
+            [
+              700
+            ]
+          ]
+        ],
+        "gothic": [
+          [
+            "UnifrakturMaguntia-Book.ttf",
+            null
+          ]
+        ],
+        "mono": [
+          [
+            "SpaceMono-Bold.ttf",
+            null
+          ]
+        ]
+      }
+    },
+    "retro_poster": {
+      "label": "Retro Tall Poster",
+      "principle": "Ultra-condensed headline impact paired with wide SpaceGrotesk subheads and crisp mono metadata.",
+      "best_for": [
+        "funky",
+        "sports",
+        "culture",
+        "announcement"
+      ],
+      "technique": "kinetic_impact",
+      "roles": {
+        "impact": [
+          [
+            "BebasNeue-Regular.ttf",
+            null
+          ]
+        ],
+        "display": [
+          [
+            "Anton-Regular.ttf",
+            null
+          ]
+        ],
+        "body": [
+          [
+            "SpaceGrotesk-Bold.ttf",
+            [
+              700
+            ]
+          ],
+          [
+            "Inter-Bold.ttf",
+            [
+              28,
+              700
+            ]
+          ]
+        ],
+        "regular": [
+          [
+            "Inter-Bold.ttf",
+            [
+              18,
+              450
+            ]
+          ]
+        ],
+        "serif": [
+          [
+            "PlayfairDisplay-Bold.ttf",
+            [
+              800
+            ]
+          ]
+        ],
+        "gothic": [
+          [
+            "UnifrakturMaguntia-Book.ttf",
+            null
+          ]
+        ],
+        "mono": [
+          [
+            "SpaceMono-Bold.ttf",
+            null
+          ]
+        ]
+      }
+    },
+    "humanist_calm": {
+      "label": "Humanist Calm Explainer",
+      "principle": "Soft geometric grotesk headers + airy Inter reading body + restrained Bebas numerals.",
+      "best_for": [
+        "minimal",
+        "tutorial",
+        "wellness",
+        "onboarding"
+      ],
+      "technique": "minimal_calm",
+      "roles": {
+        "impact": [
+          [
+            "BebasNeue-Regular.ttf",
+            null
+          ]
+        ],
+        "display": [
+          [
+            "SpaceGrotesk-Bold.ttf",
+            [
+              700
+            ]
+          ]
+        ],
+        "body": [
+          [
+            "Inter-Bold.ttf",
+            [
+              28,
+              700
+            ]
+          ]
+        ],
+        "regular": [
+          [
+            "Inter-Bold.ttf",
+            [
+              18,
+              450
+            ]
+          ]
+        ],
+        "serif": [
+          [
+            "PlayfairDisplay-Bold.ttf",
+            [
+              700
+            ]
+          ]
+        ],
+        "gothic": [
+          [
+            "UnifrakturMaguntia-Book.ttf",
+            null
+          ]
+        ],
+        "mono": [
+          [
+            "SpaceMono-Bold.ttf",
+            null
+          ]
+        ]
+      }
+    }
+  },
+  "font_taxonomy": {
+    "condensed_impact": {
+      "label": "Condensed Display / Impact",
+      "primary_role": "impact",
+      "families": [
+        "anton",
+        "bebas",
+        "oswald",
+        "impact",
+        "din condensed",
+        "league gothic",
+        "druk",
+        "agency fb",
+        "haettenschweiler",
+        "francois",
+        "barlow condensed",
+        "teko"
+      ],
+      "patterns": [
+        "condens",
+        "narrow",
+        "compress",
+        "impact",
+        "poster",
+        "banner",
+        "compact",
+        "ultra.?bold",
+        "bebas",
+        "anton",
+        "oswald"
+      ]
+    },
+    "serif_editorial": {
+      "label": "High-Contrast / Editorial Serif",
+      "primary_role": "display",
+      "families": [
+        "playfair",
+        "bodoni",
+        "didot",
+        "baskerville",
+        "garamond",
+        "caslon",
+        "cormorant",
+        "merriweather",
+        "lora",
+        "libre baskerville",
+        "instrument serif",
+        "fraunces",
+        "georgia",
+        "palatino",
+        "book antiqua",
+        "times new roman",
+        "cambria",
+        "constantia",
+        "cinzel",
+        "eb garamond",
+        "crimson"
+      ],
+      "patterns": [
+        "serif",
+        "garamond",
+        "bodoni",
+        "didot",
+        "baskerv",
+        "caslon",
+        "palat",
+        "georgia",
+        "times",
+        "cambria",
+        "antiqua",
+        "roman",
+        "cinzel",
+        "cormorant",
+        "merriw",
+        "lora",
+        "playfair",
+        "fraunces"
+      ]
+    },
+    "slab_serif": {
+      "label": "Slab / Mechanical Serif",
+      "primary_role": "display",
+      "families": [
+        "rockwell",
+        "clarendon",
+        "arvo",
+        "zilla slab",
+        "roboto slab",
+        "bitter",
+        "museo slab",
+        "courier prime"
+      ],
+      "patterns": [
+        "slab",
+        "rockwell",
+        "clarendon",
+        "arvo",
+        "bitter",
+        "egypt"
+      ]
+    },
+    "blackletter": {
+      "label": "Blackletter / Gothic",
+      "primary_role": "gothic",
+      "families": [
+        "unifraktur",
+        "fraktur",
+        "old english",
+        "blackletter",
+        "cloister black",
+        "textura",
+        "gothic e",
+        "gothic g",
+        "chomsky"
+      ],
+      "patterns": [
+        "fraktur",
+        "blacklet",
+        "old.?eng",
+        "cloister",
+        "textura",
+        "unifrakt",
+        "gothic[eg]"
+      ]
+    },
+    "mono": {
+      "label": "Monospace / Technical",
+      "primary_role": "mono",
+      "families": [
+        "jetbrains mono",
+        "space mono",
+        "fira code",
+        "ibm plex mono",
+        "consolas",
+        "menlo",
+        "monaco",
+        "courier",
+        "cascadia",
+        "lucide console",
+        "inconsolata",
+        "source code",
+        "ubuntu mono",
+        "roboto mono",
+        "sf mono",
+        "dejavu sans mono"
+      ],
+      "patterns": [
+        "\\bmono\\b",
+        "code",
+        "consol",
+        "courier",
+        "typewrit",
+        "menlo",
+        "monaco",
+        "cascadia",
+        "fixed",
+        "terminal"
+      ]
+    },
+    "script_display": {
+      "label": "Script / Handwritten / Calligraphic",
+      "primary_role": "display",
+      "families": [
+        "pacifico",
+        "lobster",
+        "dancing script",
+        "great vibes",
+        "brush script",
+        "caveat",
+        "satisfy",
+        "sacramento",
+        "lucida calligraphy",
+        "segoescript",
+        "segoe script",
+        "mistral",
+        "edwardian",
+        "snell roundhand"
+      ],
+      "patterns": [
+        "script",
+        "brush",
+        "callig",
+        "hand",
+        "cursive",
+        "signature",
+        "caveat",
+        "pacifico",
+        "lobster",
+        "vibes"
+      ]
+    },
+    "geometric_sans": {
+      "label": "Geometric Sans",
+      "primary_role": "display",
+      "families": [
+        "futura",
+        "century gothic",
+        "avant garde",
+        "montserrat",
+        "poppins",
+        "dm sans",
+        "plus jakarta",
+        "space grotesk",
+        "quicksand",
+        "josefin",
+        "raleway",
+        "urbanist",
+        "outfit",
+        "sora",
+        "euclid"
+      ],
+      "patterns": [
+        "futura",
+        "century.?gothic",
+        "geom",
+        "montserrat",
+        "poppins",
+        "grotesk",
+        "raleway",
+        "jakarta",
+        "quicksand",
+        "josefin",
+        "outfit",
+        "sora",
+        "urbanist"
+      ]
+    },
+    "expressive_display": {
+      "label": "Wide / Brutalist Expressive Display",
+      "primary_role": "display",
+      "families": [
+        "syne",
+        "archivo black",
+        "bungee",
+        "monument",
+        "clash display",
+        "cabinet grotesk",
+        "black ops",
+        "rubik mono",
+        "cooper black",
+        "bauhaus",
+        "stencil"
+      ],
+      "patterns": [
+        "syne",
+        "stencil",
+        "bauhaus",
+        "bungee",
+        "monument",
+        "clash",
+        "cooper",
+        "display",
+        "heavy",
+        "black ops"
+      ]
+    },
+    "humanist_grotesk": {
+      "label": "Neutral / Humanist Sans (Body Workhorse)",
+      "primary_role": "body",
+      "families": [
+        "inter",
+        "helvetica",
+        "neue haas",
+        "arial",
+        "segoe ui",
+        "roboto",
+        "open sans",
+        "lato",
+        "source sans",
+        "work sans",
+        "ibm plex sans",
+        "noto sans",
+        "calibri",
+        "verdana",
+        "tahoma",
+        "trebuchet",
+        "frutiger",
+        "gill sans",
+        "optima",
+        "san francisco",
+        "sf pro",
+        "aptos",
+        "corbel",
+        "candara"
+      ],
+      "patterns": [
+        "inter",
+        "helvet",
+        "arial",
+        "segoe",
+        "roboto",
+        "lato",
+        "open.?sans",
+        "calibri",
+        "verdana",
+        "tahoma",
+        "trebuchet",
+        "frutiger",
+        "optima",
+        "aptos",
+        "sans"
+      ]
+    }
+  },
+  "pairing_rules": {
+    "condensed_impact": {
+      "base_pair": "swiss",
+      "technique": "kinetic_impact",
+      "default_roles": [
+        "impact",
+        "display"
+      ],
+      "rationale": "Tall condensed impact headlines need wide neutral grotesk body (Inter) and tabular mono tags to breathe.",
+      "harmony_with": [
+        "humanist_grotesk",
+        "mono",
+        "geometric_sans",
+        "serif_editorial"
+      ],
+      "clash_with": [
+        "condensed_impact",
+        "blackletter",
+        "script_display"
+      ]
+    },
+    "serif_editorial": {
+      "base_pair": "editorial",
+      "technique": "editorial_authority",
+      "default_roles": [
+        "display",
+        "serif"
+      ],
+      "rationale": "High-contrast serif headlines gain authority when anchored by a calm, unpretentious neo-grotesk body and crisp mono metadata.",
+      "harmony_with": [
+        "humanist_grotesk",
+        "mono",
+        "condensed_impact",
+        "geometric_sans"
+      ],
+      "clash_with": [
+        "serif_editorial",
+        "blackletter",
+        "script_display"
+      ]
+    },
+    "slab_serif": {
+      "base_pair": "retro_poster",
+      "technique": "kinetic_impact",
+      "default_roles": [
+        "display",
+        "serif"
+      ],
+      "rationale": "Mechanical slab serifs carry punchy journalistic weight \u2014 pair with crisp geometric sans body and Space Mono indices.",
+      "harmony_with": [
+        "humanist_grotesk",
+        "geometric_sans",
+        "mono"
+      ],
+      "clash_with": [
+        "slab_serif",
+        "blackletter",
+        "script_display"
+      ]
+    },
+    "blackletter": {
+      "base_pair": "cinema_noir",
+      "technique": "cinema_noir",
+      "default_roles": [
+        "gothic"
+      ],
+      "rationale": "Blackletter is strictly a dossier/mast-head accent \u2014 never body text! Pair with ultra-clean modern grotesk/Inter captions.",
+      "harmony_with": [
+        "humanist_grotesk",
+        "mono",
+        "condensed_impact"
+      ],
+      "clash_with": [
+        "blackletter",
+        "script_display",
+        "expressive_display"
+      ]
+    },
+    "mono": {
+      "base_pair": "tech_mono",
+      "technique": "technical_precision",
+      "default_roles": [
+        "mono",
+        "display"
+      ],
+      "rationale": "Monospace shines in HUD tags, stats, and decode reveals \u2014 soften long narration captions with clean sans-serif body.",
+      "harmony_with": [
+        "humanist_grotesk",
+        "geometric_sans",
+        "condensed_impact",
+        "serif_editorial"
+      ],
+      "clash_with": [
+        "script_display"
+      ]
+    },
+    "script_display": {
+      "base_pair": "editorial",
+      "technique": "minimal_calm",
+      "default_roles": [
+        "display"
+      ],
+      "rationale": "Expressive scripts demand maximum restraint everywhere else: pair exclusively with neutral clean sans body and simple uppercase mono tags.",
+      "harmony_with": [
+        "humanist_grotesk",
+        "mono"
+      ],
+      "clash_with": [
+        "script_display",
+        "blackletter",
+        "expressive_display",
+        "serif_editorial"
+      ]
+    },
+    "geometric_sans": {
+      "base_pair": "humanist_calm",
+      "technique": "minimal_calm",
+      "default_roles": [
+        "display",
+        "body"
+      ],
+      "rationale": "Geometric sans offers modern clarity \u2014 create contrast via scale ratio, weight jump (700 vs 450), or pairing with tall Bebas/Playfair accents.",
+      "harmony_with": [
+        "serif_editorial",
+        "mono",
+        "condensed_impact",
+        "humanist_grotesk"
+      ],
+      "clash_with": []
+    },
+    "expressive_display": {
+      "base_pair": "brutalist",
+      "technique": "brutalist_poster",
+      "default_roles": [
+        "display"
+      ],
+      "rationale": "Quirky wide display faces steal attention best when paired against quiet, neutral Inter body and disciplined mono metadata.",
+      "harmony_with": [
+        "humanist_grotesk",
+        "mono",
+        "condensed_impact"
+      ],
+      "clash_with": [
+        "expressive_display",
+        "script_display",
+        "blackletter"
+      ]
+    },
+    "humanist_grotesk": {
+      "base_pair": "swiss",
+      "technique": "editorial_authority",
+      "default_roles": [
+        "body",
+        "regular"
+      ],
+      "rationale": "Neutral humanist/grotesk fonts are premier reading workhorses \u2014 inject character via bold condensed or serif display headers.",
+      "harmony_with": [
+        "serif_editorial",
+        "condensed_impact",
+        "expressive_display",
+        "mono",
+        "slab_serif",
+        "blackletter",
+        "script_display"
+      ],
+      "clash_with": []
+    }
+  },
+  "custom_pairings": {}
+}

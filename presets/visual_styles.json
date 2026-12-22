@@ -1,0 +1,306 @@
+{
+  "_comment": "First-principles visual craft catalog for Knit: classical drawing, linear/atmospheric perspective & vanishing points, oil painting physics, graphic composition, lighting/value architectures, color harmonies, and Head-Tail continuity contracts.",
+  "models": {
+    "nano_banana_3": {
+      "id": "gemini-nano-banana-3",
+      "label": "Nano Banana 3 (Flagship)",
+      "api": "interactions",
+      "supports_refs": true,
+      "supports_transparency": true,
+      "max_res": "8K",
+      "fallbacks": ["gemini-3.1-flash-image", "gemini-3-pro-image-preview", "gemini-2.5-flash-image"]
+    },
+    "nano_banana_pro": {
+      "id": "gemini-3-pro-image-preview",
+      "label": "Nano Banana Pro (Reasoning & Text)",
+      "api": "generate_content",
+      "supports_refs": true,
+      "supports_transparency": false,
+      "max_res": "4K",
+      "fallbacks": ["gemini-3.1-flash-image", "gemini-2.5-flash-image"]
+    },
+    "nano_banana_2": {
+      "id": "gemini-3.1-flash-image",
+      "label": "Nano Banana 2 (Fast Multi-Ref)",
+      "api": "generate_content",
+      "supports_refs": true,
+      "supports_transparency": false,
+      "max_res": "2K",
+      "fallbacks": ["gemini-2.5-flash-image"]
+    },
+    "nano_banana_1": {
+      "id": "gemini-2.5-flash-image",
+      "label": "Nano Banana (Low-Latency Legacy)",
+      "api": "generate_content",
+      "supports_refs": true,
+      "supports_transparency": false,
+      "max_res": "1K",
+      "fallbacks": []
+    },
+    "imagen_3": {
+      "id": "imagen-3.0-generate-002",
+      "label": "Imagen 3 (Photorealistic Fallback)",
+      "api": "generate_images",
+      "supports_refs": false,
+      "supports_transparency": false,
+      "max_res": "2K",
+      "fallbacks": []
+    }
+  },
+  "perspectives": {
+    "1_point": {
+      "label": "1-Point Linear Perspective",
+      "vps": 1,
+      "horizon_ratio": 0.50,
+      "cone_deg": 50,
+      "psychology": "Axial focus, symmetry, inevitability, leading viewer straight into the thesis.",
+      "prompt": "strict one-point linear perspective with a single central vanishing point on a level horizon line at 50% height, frontal planes parallel to the picture plane, all orthogonals converging accurately toward the single vanishing point, natural 50mm lens without fish-eye distortion"
+    },
+    "2_point": {
+      "label": "2-Point Corner Perspective",
+      "vps": 2,
+      "horizon_ratio": 0.45,
+      "cone_deg": 60,
+      "psychology": "Three-dimensional mass, architectural clarity, natural human viewpoint around corners and machines.",
+      "prompt": "strict two-point linear perspective with two widely spaced vanishing points resting on a single shared horizon line at 45% height, vertical edges strictly plumb and parallel, planes receding accurately along a 60-degree cone of vision to avoid warped edges"
+    },
+    "3_point_low": {
+      "label": "3-Point Worm's-Eye (Monumental)",
+      "vps": 3,
+      "horizon_ratio": 0.22,
+      "cone_deg": 65,
+      "psychology": "Awe, power, scale, towering stakes — ideal for paradox hooks and dramatic reveals.",
+      "prompt": "dramatic low-angle three-point perspective, horizon line low at 22% from bottom, two widely spaced horizon vanishing points plus a third zenith vanishing point high above the frame causing vertical edges to taper monumentally upward, strong foreshortening"
+    },
+    "3_point_high": {
+      "label": "3-Point Bird's-Eye (Strategic)",
+      "vps": 3,
+      "horizon_ratio": 0.78,
+      "cone_deg": 65,
+      "psychology": "Overview, system clarity, vulnerability, omniscient distance.",
+      "prompt": "elevated high-angle three-point perspective, horizon line high at 78% height, two horizon vanishing points plus a third nadir vanishing point below the frame, vertical edges tapering gently downward, layered foreground-to-background depth"
+    },
+    "isometric": {
+      "label": "Isometric / Technical Axonometric",
+      "vps": 0,
+      "horizon_ratio": 0.50,
+      "cone_deg": 0,
+      "psychology": "Zero-distortion clarity, engineering precision, modular comparison.",
+      "prompt": "clean isometric axonometric projection with strictly parallel receding lines at 30-degree angles, zero vanishing-point convergence, crisp orthographic proportions, technical drafting readability"
+    },
+    "atmospheric": {
+      "label": "Aerial / Atmospheric Depth",
+      "vps": 1,
+      "horizon_ratio": 0.42,
+      "cone_deg": 50,
+      "psychology": "Vast scale, contemplation, timeless calm, natural foreground-midground-background separation.",
+      "prompt": "deep atmospheric aerial perspective across three distinct depth planes: crisp high-contrast warm foreground, medium-contrast midground, and softly veiled desaturated cool background with lifted shadow values receding toward the horizon at 42% height"
+    }
+  },
+  "lighting": {
+    "rembrandt": {
+      "label": "Rembrandt / Chiaroscuro",
+      "key_vector": "left_45_high",
+      "ratio": "4:1",
+      "temp_k": 3400,
+      "value_key": "low_key",
+      "prompt": "Rembrandt chiaroscuro lighting from upper-left 45 degrees creating a crisp terminator edge and luminous triangular cheek highlight, warm golden key light opposed by cool slate-blue reflected fill in deep shadows, thin transparent darks against rich lit forms, classic 3-value notan massing"
+    },
+    "tenebrism": {
+      "label": "Caravaggio Tenebrism",
+      "key_vector": "top_left_steep",
+      "ratio": "8:1",
+      "temp_k": 3000,
+      "value_key": "low_key",
+      "prompt": "dramatic tenebrist spotlighting slicing obliquely from high left out of deep velvet shadow, extreme 8:1 value contrast, lost edges where shadow masses fuse into the dark background, sharp crisp edges strictly on the focal highlight"
+    },
+    "golden_side": {
+      "label": "Golden Hour Raking Side",
+      "key_vector": "left_low",
+      "ratio": "3:1",
+      "temp_k": 4000,
+      "value_key": "mid_key",
+      "prompt": "low warm golden-hour raking side light from the left revealing surface texture and cast shadows stretching consistently rightward, cool cerulean ambient sky fill on shadow planes, warm-to-cool temperature shift across every curved form"
+    },
+    "studio_clean": {
+      "label": "Editorial Softbox (3-Point)",
+      "key_vector": "right_35_high",
+      "ratio": "2:1",
+      "temp_k": 5400,
+      "value_key": "high_key",
+      "prompt": "clean editorial three-point lighting with broad diffused key from upper-right, subtle cool rim separation tracing the silhouette, gentle fill preserving shadow detail without muddy grays, crisp high-key readability"
+    },
+    "overcast_north": {
+      "label": "North-Light Painter's Studio",
+      "key_vector": "left_50_soft",
+      "ratio": "2:1",
+      "temp_k": 6500,
+      "value_key": "mid_key",
+      "prompt": "soft cool north-window studio light from the left producing faithful local color, subtle warm bounced shadows, delicate rounded form transitions, balanced gallery-grade value range"
+    }
+  },
+  "color_harmonies": {
+    "old_master_umber": {
+      "label": "Old Master Umber & Ochre",
+      "ratio": "60-30-10",
+      "dominant": "#1C1814",
+      "secondary": "#6E4F35",
+      "accent": "#D9A441",
+      "highlight": "#EFE3C8",
+      "shadow": "#24303B"
+    },
+    "editorial_noir": {
+      "label": "Editorial Noir + Signal Green",
+      "ratio": "60-30-10",
+      "dominant": "#0A0C10",
+      "secondary": "#262C36",
+      "accent": "#76B900",
+      "highlight": "#F2F0EA",
+      "shadow": "#101720"
+    },
+    "dossier_crimson": {
+      "label": "Investigative Slate + Crimson",
+      "ratio": "60-30-10",
+      "dominant": "#101318",
+      "secondary": "#3A3632",
+      "accent": "#CC222A",
+      "highlight": "#ECE9E2",
+      "shadow": "#151D26"
+    },
+    "blueprint_cyan": {
+      "label": "Technical Drafting Blueprint",
+      "ratio": "60-30-10",
+      "dominant": "#0A0F17",
+      "secondary": "#1D3550",
+      "accent": "#29B6F6",
+      "highlight": "#E8F4FA",
+      "shadow": "#070B12"
+    },
+    "executive_slate": {
+      "label": "Executive Slate + Cobalt",
+      "ratio": "60-30-10",
+      "dominant": "#F4F5F7",
+      "secondary": "#334155",
+      "accent": "#2563EB",
+      "highlight": "#FFFFFF",
+      "shadow": "#1E293B"
+    },
+    "newsprint_amber": {
+      "label": "Warm Newsprint + Amber",
+      "ratio": "60-30-10",
+      "dominant": "#ECE9E2",
+      "secondary": "#38342E",
+      "accent": "#F5A623",
+      "highlight": "#F8F6F0",
+      "shadow": "#23252A"
+    },
+    "vermeer_ultramarine": {
+      "label": "Vermeer Ultramarine & Ochre",
+      "ratio": "60-30-10",
+      "dominant": "#1C2A3D",
+      "secondary": "#B99A5B",
+      "accent": "#D4A73C",
+      "highlight": "#F1E8D2",
+      "shadow": "#121A26"
+    }
+  },
+  "styles": {
+    "oil_classical": {
+      "label": "Classical Oil (Indirect Glaze)",
+      "medium": "oil_on_linen",
+      "perspective": "2_point",
+      "lighting": "rembrandt",
+      "harmony": "old_master_umber",
+      "edge_hierarchy": "lost edges in shadows, soft transitions across midtones, razor-sharp crisp edges only at the primary focal point",
+      "prompt": "museum-grade classical oil painting on primed linen canvas, warm burnt-sienna imprimatura showing lightly through thin transparent umber shadows, layered luminous glazes over a disciplined grisaille underpainting, thick buttery impasto titanium-warm highlights only on the highest light planes, fat-over-lean paint handling, visible directional bristle brushwork and subtle craquelure, zero plastic AI smoothness, no modern digital outlines",
+      "negative": "cartoon, plastic 3d render, flat vector gradient, muddy gray shadows, pure black shading, pure white chalky highlights, extra limbs, cropped head, distorted vanishing points, gibberish text, watermark"
+    },
+    "oil_impasto": {
+      "label": "Alla Prima Oil Impasto",
+      "medium": "oil_palette_knife",
+      "perspective": "atmospheric",
+      "lighting": "golden_side",
+      "harmony": "vermeer_ultramarine",
+      "edge_hierarchy": "expressive broken-color knife edges, crisp directional focal strokes, dissolved background atmosphere",
+      "prompt": "expressive alla prima oil painting executed wet-into-wet with loaded hog-bristle brushes and palette knife, sculptural thick impasto ridges catching raking light, vibrant broken-color optical mixing, warm sunlit planes against cool ultramarine shadow passages, decisive calligraphic strokes without over-blending, canvas weave faintly peeking in lean darks",
+      "negative": "airbrushed smooth, neon glow, over-blended digital mush, hard uniform black outlines, warped horizon, duplicate subjects, text artifacts, watermark"
+    },
+    "architectural_ink": {
+      "label": "Architectural Ink & Wash Drafting",
+      "medium": "ink_watercolor_wash",
+      "perspective": "2_point",
+      "lighting": "overcast_north",
+      "harmony": "newsprint_amber",
+      "edge_hierarchy": "confident variable-weight fountain-pen contour lines in focal zone, light construction guidelines fading into paper margins",
+      "prompt": "master architectural ink drawing with warm archival cotton paper grain, crisp variable-weight fineliner and dip-pen hatching following form contours, subtle cross-hatching in core shadows, transparent sepia and slate watercolor washes, visible faint construction ticks leading accurately toward the vanishing points, clean studio editorial illustration",
+      "negative": "messy scribble, skewed verticals, conflicting vanishing points, muddy over-saturation, neon, photographic clutter, watermark"
+    },
+    "technical_blueprint": {
+      "label": "Blueprint / Isometric Cutaway",
+      "medium": "technical_vector_drafting",
+      "perspective": "isometric",
+      "lighting": "studio_clean",
+      "harmony": "blueprint_cyan",
+      "edge_hierarchy": "crisp geometric line weights (primary 2px silhouette, secondary 1px details, hairline 0.5px projection grid)",
+      "prompt": "precision engineering blueprint illustration on deep slate-navy drafting sheet, subtle orthographic grid, crisp white and signal-cyan technical linework with disciplined line-weight hierarchy, cutaway cross-section revealing internal mechanics, minimal clean callout leader lines without garbled text, museum-grade scientific explainer graphic",
+      "negative": "chaotic perspective, blurry lines, decorative clutter, misspelled labels, cartoon characters, lens flare, watermark"
+    },
+    "editorial_collage": {
+      "label": "High-Impact Editorial Poster",
+      "medium": "mixed_media_halftone",
+      "perspective": "3_point_low",
+      "lighting": "tenebrism",
+      "harmony": "editorial_noir",
+      "edge_hierarchy": "stark crisp cut-paper silhouette edges against deep matte textured dark ground",
+      "prompt": "bold Swiss-editorial documentary poster graphic, high-contrast chiaroscuro monochrome hero subject with crisp halftone screen texture and subtle torn archival paper edge accent, disciplined negative space for overlaid headline typography, restrained 60-30-10 dark charcoal, bone white, and single signal-accent color harmony, zero clutter",
+      "negative": "busy rainbow gradients, cheesy stock-photo smile, plastic CGI gloss, cluttered bottom third, gibberish text, watermark"
+    },
+    "dossier_noir": {
+      "label": "Investigative Halftone Dossier",
+      "medium": "editorial_photogravure",
+      "perspective": "1_point",
+      "lighting": "tenebrism",
+      "harmony": "dossier_crimson",
+      "edge_hierarchy": "razor-sharp focal evidence plane fading into deep inked grain and soft vignetted periphery",
+      "prompt": "investigative documentary photogravure and ink editorial plate, dramatic single-point receding depth, high-contrast silver-gelatin tonal range, restrained crimson accent highlight on the critical focal detail only, subtle paper fiber and press-grain texture, clean unobstructed breathing room for narration captions",
+      "negative": "saturated cartoon colors, cheerful flat lighting, inconsistent shadows, floating artifacts, distorted anatomy, watermark"
+    },
+    "minimal_studio": {
+      "label": "Minimalist Editorial Still Life",
+      "medium": "matte_editorial_illustration",
+      "perspective": "2_point",
+      "lighting": "overcast_north",
+      "harmony": "executive_slate",
+      "edge_hierarchy": "clean soft-matte geometric forms, crisp primary focal edge, generous calm negative space",
+      "prompt": "calm minimalist editorial studio visual, refined architectural composition with generous open negative space (45%+), disciplined muted neutral palette with one measured accent tone, soft diffused natural daylight casting grounded contact shadows consistent with the light vector, zero gimmicks or noise",
+      "negative": "clutter, grunge distress, harsh neon, heavy vignette, floating ungrounded objects, weird text, watermark"
+    },
+    "kinetic_graphic": {
+      "label": "Bold Graphic Novel / Gouache Poster",
+      "medium": "opaque_gouache_screenprint",
+      "perspective": "3_point_low",
+      "lighting": "golden_side",
+      "harmony": "editorial_noir",
+      "edge_hierarchy": "graphic crisp flat-shape silhouettes with expressive dry-brush edge transitions",
+      "prompt": "high-energy screenprint and opaque matte gouache poster art, dynamic diagonal Baroque composition leading the eye toward the hero focal point, bold 3-value notan shapes with tight color registration, subtle halftone stipple texture, dramatic foreshortening, punchy modern editorial energy",
+      "negative": "washed-out low contrast, muddy gradients, stiff dead-center symmetry, cropped subject head, watermark"
+    }
+  },
+  "video_preset_defaults": {
+    "minimal": "minimal_studio",
+    "funky": "kinetic_graphic",
+    "high_impact": "editorial_collage",
+    "business": "minimal_studio"
+  },
+  "continuity_rules": {
+    "safe_zone_bottom_16_9": 0.18,
+    "safe_zone_bottom_9_16": 0.24,
+    "headroom_top_ratio": 0.08,
+    "max_luma_drift": 18.0,
+    "max_chroma_drift": 16.0,
+    "max_light_angle_drift_deg": 55.0,
+    "max_horizon_drift_ratio": 0.14,
+    "max_caption_clutter_score": 0.42,
+    "default_tone_match_strength": 0.30
+  }
+}

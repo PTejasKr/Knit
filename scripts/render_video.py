@@ -33,6 +33,8 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import audio_vibe as av
+import font_pairing as fp_mod
+import generate_images as gimg
 
 # ---------------------------------------------------------------------------
 # Color system & bundled SIL-OFL poster font pairings
@@ -87,6 +89,7 @@ FONT_PAIRINGS: dict[str, dict[str, list[tuple[str, list[float] | None]]]] = {
 }
 
 ACTIVE_FONT_PAIR = "swiss"
+ACTIVE_FONT_SPEC: dict[str, Any] = {}
 
 FONT_CANDIDATES = {
     "impact": [
@@ -139,9 +142,15 @@ FONT_CANDIDATES = {
 def get_font(kind: str, size: int, pair: str | None = None) -> ImageFont.FreeTypeFont:
     size = max(10, int(size))
     p = (pair or ACTIVE_FONT_PAIR).lower()
-    entries = FONT_PAIRINGS.get(p, FONT_PAIRINGS["swiss"]).get(kind, [])
+    entries = []
+    if pair is None and ACTIVE_FONT_SPEC:
+        entries = list((ACTIVE_FONT_SPEC.get("roles") or {}).get(kind, []))
+    if not entries:
+        entries = FONT_PAIRINGS.get(p, FONT_PAIRINGS["swiss"]).get(kind, [])
     for fname, axes in entries:
-        fpath = FONTS_DIR / fname
+        fpath = Path(fname)
+        if not fpath.is_absolute():
+            fpath = FONTS_DIR / fname
         if fpath.exists():
             try:
                 fnt = ImageFont.truetype(str(fpath), size)
@@ -2307,6 +2316,8 @@ KNOWN_SCENE_KEYS = {
     "value", "unit", "kicker", "nodes", "cards", "pills", "desaturate",
     "left_label", "left_metric", "right_label", "right_metric",
     "caption_y", "caption_x",
+    "image_prompt", "visual", "visual_style", "head_image", "tail_image",
+    "delta", "chain_from_prev", "role", "perspective", "lighting", "harmony",
 }
 
 
@@ -2367,8 +2378,18 @@ def validate_storyboard(sb: Any, assets_dir: Path | None = None,
                 errors.append(str(e))
 
     fp = sb.get("font_pair")
-    if fp is not None and fp not in FONT_PAIRINGS:
-        target.append(f"Unknown font_pair '{fp}'. Valid: {', '.join(sorted(FONT_PAIRINGS))}")
+    if fp is not None:
+        all_pairs = fp_mod.list_all_pairings()
+        if isinstance(fp, dict):
+            spec = fp_mod.synthesize_font_pair(fp)
+            warns.extend(spec.get("warnings") or [])
+        elif str(fp).lower() not in all_pairs and str(fp).lower() not in FONT_PAIRINGS:
+            spec = fp_mod.synthesize_font_pair(str(fp))
+            if spec.get("matched_any"):
+                warns.append(f"Dynamic font pair synthesized for '{fp}' -> {spec.get('resolved_roles')} (technique={spec.get('technique')})")
+                warns.extend(spec.get("warnings") or [])
+            else:
+                target.append(f"Unknown font_pair '{fp}'. Valid: {', '.join(sorted(all_pairs))}")
 
     pr = sb.get("preset")
     if pr is not None and not (PRESETS_DIR / f"{str(pr).lower().replace('-', '_')}.json").exists():
@@ -2437,7 +2458,7 @@ def validate_storyboard(sb: Any, assets_dir: Path | None = None,
                 elif has_devanagari(val) and not _has_raqm():
                     warns.append(f"Scene {i}: '{tk}' contains Devanagari text — glyphs load via NotoSansDevanagari-Bold, but Pillow lacks HarfBuzz/libraqm so conjuncts/matras may mis-order.")
 
-        if assets_dir is not None:
+        if assets_dir is not None and not (sc.get("image_prompt") or isinstance(sc.get("visual"), dict)):
             for ref in _collect_media_refs(sc):
                 p = Path(ref) if Path(ref).is_absolute() else (assets_dir / ref)
                 bad = _check_media_file(p)
@@ -2483,6 +2504,14 @@ def main() -> int:
                     help="Warn instead of failing on unknown scene types/transitions/font_pair")
     ap.add_argument("--no-tts", action="store_true", help="Alias for --tts-engine none")
     ap.add_argument("--no-sfx", action="store_true", help="Skip procedural SFX/ambient bed")
+    ap.add_argument("--image-engine", choices=["auto", "nano_banana", "gemini", "imagen", "fal", "wikimedia", "procedural"],
+                    help="Image backend for scenes with image_prompt/visual (default: auto)")
+    ap.add_argument("--image-model", default="nano_banana_3",
+                    help="Nano Banana model key or ID (nano_banana_3|nano_banana_pro|nano_banana_2|nano_banana_1)")
+    ap.add_argument("--visual-style", help="Visual craft style from presets/visual_styles.json")
+    ap.add_argument("--qa-continuity", action="store_true", help="Run OpenCV/LAB Head-Tail continuity QA")
+    ap.add_argument("--match-tone", type=float, default=0.0, help="Subtle LAB tone match (0.0-1.0) toward Head frame")
+    ap.add_argument("--no-gen", action="store_true", help="Skip auto-generating image_prompt/visual plates")
     args = ap.parse_args()
 
     if not shutil.which("ffmpeg"):
@@ -2556,13 +2585,40 @@ def main() -> int:
     rate = sb.get("voice_rate", "+8%")
     show_captions = bool(sb.get("captions", True))
     accent = sb.get("accent") or preset.get("accent", "green")
-    global ACTIVE_FONT_PAIR
-    ACTIVE_FONT_PAIR = sb.get("font_pair") or preset.get("font_pair", "swiss")
+    global ACTIVE_FONT_PAIR, ACTIVE_FONT_SPEC
+    ACTIVE_FONT_SPEC = fp_mod.resolve_font_pair(
+        sb.get("font_pair"),
+        preset_default=preset.get("font_pair", "swiss"),
+        role_overrides=sb.get("fonts"),
+    )
+    ACTIVE_FONT_PAIR = ACTIVE_FONT_SPEC.get("name", "swiss")
+    get_font.cache_clear()
+    print(f"Fonts: {ACTIVE_FONT_PAIR} [{ACTIVE_FONT_SPEC.get('_origin', 'builtin')}] "
+          f"technique={ACTIVE_FONT_SPEC.get('technique', 'editorial_authority')}", flush=True)
+    for fw in (ACTIVE_FONT_SPEC.get("warnings") or []):
+        print(f"  [font] {fw}", file=sys.stderr)
     enable_bed = bool(sb.get("music", True)) and not args.no_sfx
 
     work_dir = out_path.parent / ".render_cache"
     work_dir.mkdir(parents=True, exist_ok=True)
     scenes = sb["scenes"]
+
+    # Auto-generate scenes declaring image_prompt / visual specs with Head-Tail continuity
+    if not args.no_gen and any(sc.get("image_prompt") or isinstance(sc.get("visual"), dict) for sc in scenes):
+        img_eng = args.image_engine or sb.get("image_engine") or "auto"
+        img_model = args.image_model if args.image_model != "nano_banana_3" else sb.get("image_model", "nano_banana_3")
+        img_style = args.visual_style or sb.get("visual_style")
+        mt = args.match_tone if args.match_tone > 0.0 else float(sb.get("match_tone", 0.0))
+        gen_recs = gimg.ensure_storyboard_images(
+            sb, assets_dir, engine=img_eng, model=img_model, style=img_style,
+            video_preset=preset_name, aspect=aspect, match_tone=mt,
+            qa_continuity=args.qa_continuity or bool(sb.get("qa_continuity", False)),
+        )
+        if gen_recs:
+            print(f"Generated/verified {len(gen_recs)} visual plate(s) (engine={img_eng}):", flush=True)
+            for gr in gen_recs:
+                qa_s = f" QA={gr['qa']['status']}({gr['qa']['score']})" if gr.get("qa") else ""
+                print(f"  [{gr['id']}] {gr['file']} ({gr['model']}, {gr['style']}/{gr['perspective']}, role={gr['role']}){qa_s}", flush=True)
 
     # Resolve behavioral audio vibe + optional reference track analysis / music remix
     ref_profile = None

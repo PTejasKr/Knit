@@ -1,6 +1,6 @@
 # Knit
 
-Basically a better video generator skill for AI CLIs & MCPs — fast, low-token, deterministic **30 fps** demo & explainer MP4s for **Claude Code**, **Hermes**, **Codex**, and any Agent Skills CLI.
+A fast, low-token, deterministic **30 fps** demo & explainer video generator skill for **Claude Code**, **Hermes**, **Codex**, and any Agent Skills CLI.
 
 <p align="center">
   <a href="assets/knit_demo.mp4">
@@ -10,7 +10,9 @@ Basically a better video generator skill for AI CLIs & MCPs — fast, low-token,
 
 > **[Watch / download the full 1080p 30 fps narrated demo (`assets/knit_demo.mp4`, 73 s, 10.9 MB)](assets/knit_demo.mp4)** — generated entirely by Knit itself.
 
-Instead of burning 10,000+ tokens generating React/Remotion/AE code, the agent writes a compact ~60-line `storyboard.json` and Knit's local Python scripts handle everything else: asset extraction, live browser/3D capture, `edge-tts` narration, word-highlight captions, transitions, diagrams, procedural SFX, and `loudnorm` MP4 rendering.
+Instead of burning 10,000+ tokens writing React/Remotion/AE code, the agent writes a compact ~60-line `storyboard.json`. Knit's local Python scripts handle everything else: **asset extraction**, **Nano Banana image/graphic generation with Head-Tail continuity**, **dynamic font pairing (including unlisted system fonts)**, **live browser/3D capture**, **`edge-tts` / offline narration with behavioral prosody**, **word-highlight captions**, **transitions & diagrams**, **procedural SFX**, **strict preflight validation**, and **`loudnorm` BT.709 MP4 rendering**.
+
+---
 
 ## Install
 
@@ -20,8 +22,9 @@ Requires **Python 3.10+** and **`ffmpeg` / `ffprobe`** on `PATH`.
 git clone https://github.com/PTejasKr/Knit.git
 cd Knit
 pip install -r requirements.txt
-# Optional (only for capture_ui.py recording & 3D orbit):
-# pip install playwright
+# Optional:
+# pip install playwright     # for capture_ui.py recording & 3D orbit
+# pip install google-genai   # for Nano Banana / Imagen image generation
 
 # Windows (installs to ~/.claude, ~/.hermes, ~/.codex, ~/.agents)
 powershell -ExecutionPolicy Bypass -File install.ps1
@@ -30,10 +33,18 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 chmod +x install.sh && ./install.sh
 ```
 
-## Quick Test
+## Quick Start
 
 ```bash
+# Render the bundled sample storyboard
 python scripts/render_video.py examples/sample_storyboard.json out_demo.mp4
+
+# Inspect built-in & custom font pairs / classify any unlisted font
+python scripts/font_pairing.py --list
+python scripts/font_pairing.py --pair "Georgia+Calibri" --name "corp_editorial" --save --verify
+
+# Inspect visual styles, perspectives (1/2/3-pt, isometric), lighting rigs & Nano Banana models
+python scripts/generate_images.py --list-styles
 ```
 
 ## Workflow
@@ -42,39 +53,61 @@ python scripts/render_video.py examples/sample_storyboard.json out_demo.mp4
 # 1a. Extract images & keyframes from a project folder
 python "<SKILL_DIR>/scripts/extract_assets.py" ./my_project ./my_demo --extract-frames
 
-# 1b. OR capture live UI screenshots + walkthrough MP4 (reuses installed Chrome/Edge)
+# 1b. OR generate craft-disciplined visual plates with Head-Tail continuity + OpenCV/LAB QA
+python "<SKILL_DIR>/scripts/generate_images.py" --storyboard ./my_demo/storyboard.json --qa-continuity --match-tone 0.30
+
+# 1c. OR capture live UI screenshots + walkthrough MP4 (reuses installed Chrome/Edge)
 python "<SKILL_DIR>/scripts/capture_ui.py" http://localhost:3000 ./my_demo --record
 
-# 1c. OR orbit a 3D WebGL / CAD viewer (4 angles + 3d_turntable.mp4)
+# 1d. OR orbit a 3D WebGL / CAD viewer (4 angles + 3d_turntable.mp4)
 python "<SKILL_DIR>/scripts/capture_ui.py" http://localhost:3000/viewer ./my_demo --orbit --record
 
 # 2. Ask Claude Code / Hermes: "Use knit to write storyboard.json and render ./my_demo"
-# 3. Render (auto-sizes each scene to voiceover; supports .png/.jpg/.webp and live .mp4/.webm clips)
+# 3. Render (auto-generates any image_prompt/visual scenes, resolves dynamic font pairs, snaps scenes to VO)
 python "<SKILL_DIR>/scripts/render_video.py" ./my_demo
 ```
 
-Flags: `--preview` (fast 540p draft), `--tts-engine auto|edge|offline|none` (auto tries `edge-tts`, then local OS speech: SAPI / `say` / `espeak-ng`; **fails loudly with exit code 2 by default** if TTS fails), `--allow-silent-tts`, `--allow-placeholders` (missing media fails with exit code 3 by default), `--lenient` (warn instead of failing on unknown templates/transitions/font_pair), `--no-tts` (silent timing check), `--no-sfx` (voiceover only).
+### Key CLI Flags (`scripts/render_video.py`)
+- **Style & Format:** `--preset minimal|funky|high_impact|business`, `--platform youtube|reel|tiktok|x|web`, `--preview`, `--safe-zones`, `--hw`
+- **Image / Graphic Generation:** `--image-engine auto|nano_banana|imagen|fal|wikimedia|procedural`, `--image-model nano_banana_3|nano_banana_pro|nano_banana_2|nano_banana_1`, `--visual-style <style>`, `--qa-continuity`, `--match-tone <0.0-1.0>`, `--no-gen`
+- **Audio & Safety:** `--tts-engine auto|edge|offline|none` (**fails loudly with exit code 2** if all TTS fails), `--allow-silent-tts`, `--allow-placeholders` (missing media fails with exit code 3 by default), `--lenient`, `--no-tts`, `--no-sfx`
 
-## Tests & Font Licenses
+---
+
+## Core Capabilities
+
+- **4 Modular Video Presets (`presets/`) & 6 Addressable Modules (`modules/`):** `minimal`, `funky`, `high_impact`, `business` backed by editable `layouts.json`, `animations.json`, `backdrops.json`, `transitions.json`, `carousels.json`, and **`fonts.json`** — tweak any rule even after rendering.
+- **Image / Graphic Generation with Head-Tail Continuity (`scripts/generate_images.py`, `presets/visual_styles.json`):**
+  - Multi-engine backend: **Nano Banana** (`gemini-nano-banana-3` → `3.1-flash-image` → `3-pro-image-preview` → `2.5-flash-image`), **Imagen 3**, **Fal**, **Wikimedia Commons**, and an offline **procedural atelier** renderer.
+  - **Classical art craft baked in:** `1_point`, `2_point`, `3_point_low`, `3_point_high`, `isometric`, and `atmospheric` perspectives; `rembrandt`, `tenebrism`, `golden_side`, `studio_clean`, and `overcast_north` lighting; **8 visual styles** (`oil_classical`, `oil_impasto`, `architectural_ink`, `technical_blueprint`, `editorial_collage`, `dossier_noir`, `minimal_studio`, `kinetic_graphic`) and **7 60-30-10 color harmonies**.
+  - **Head-Tail Continuity Engine (`assets/continuity.json`):** Locks a World Bible + canonical subjects; **Shot *N*'s Tail automatically becomes Shot *N+1*'s `head_ref`** with **delta-only prompting** so text never fights reference pixels.
+  - **Zero-token OpenCV/LAB QA (`--qa-continuity`) & Tone Harmonizer (`--match-tone`):** Detects exposure/value jumps, color-temp drift, key-light vector flips, horizon jumps, and bottom caption safe-zone clutter.
+- **Dynamic Font Pairing & On-The-Fly Learner (`scripts/font_pairing.py`, `modules/fonts.json`):**
+  - **7 curated built-in pairs:** `swiss`, `editorial`, `brutalist`, `cinema_noir`, `tech_mono`, `retro_poster`, `humanist_calm` — plus **6 kinetic video editing techniques** (tracking, leading, scale ratio, word budget, motion pairing).
+  - **Unlisted font support:** Pass any OS-installed or bundled font (`"Georgia"`, `"Georgia+Calibri"`, or `{"name": "brand", "display": "Bodoni MT", "body": "Segoe UI", "save": true}`) — Knit classifies its voice, flags contrast clashes (e.g. competing serifs), synthesizes a complete 7-role pair on the fly, and can save it into `modules/fonts.json` (`custom_pairings`).
+  - **10 bundled SIL-OFL fonts** including `Noto Sans Devanagari` fallback for Hindi/Devanagari scripts (all full licenses in [`fonts/LICENSES/`](fonts/LICENSES/)).
+- **Aspect-Ratio-First Safe Zones:** Supports `16:9` (`landscape`/`horizontal`), `9:16` (`portrait`/`vertical` — universal TikTok/Reels/Shorts safe box `x:120–780, y:288–1248`), `4:5` (`feed`), and `1:1` (`square`) with `--preview --safe-zones` guides (auto-stripped on final export).
+- **11 Scene Templates & 12 Transitions:** `title_echo`, `halftone_dossier`, `article_highlight`, `marquee_focus`, `stat_slam`, `diagram_flow`, `diagram_rays`, `compare_cards`, `tile_slam`, `scramble_text`, `media_showcase` · `split_invert`, `torn_wipe`, `push_left`, `push_up`, `zoom_blur`, `glitch_invert`, `ink_splatter`, `stretch_cut`, `whip_left`, `whip_right`, `flash_white`, `fade` (+ `cut`).
+- **Tactile Paper, Cutouts & Live Clips:** Procedural newsprint fiber, **9 cutout shapes** (`circle`, `hex`, `octagon`, `wafer`, `arch`, `pill`, `diamond`, `torn`, `rect`) with contact shadows + PNG alpha preservation, and sequential `.mp4`/`.webm`/`.mov` clip trimming (`clip_start`/`clip_end`).
+- **Broadcast Audio, Hardened Validation & QA:** Behavioral prosody (`curiosity`, `investigative`, `hype`, `calm`, `auto`), optional `"audio_ref"` vibe matching, `"music_track"` sidechain ducking, word-boundary captions, **−16 LUFS two-pass `loudnorm`** (peaks capped at −2 dB), BT.709 stereo 48 kHz AAC, `.srt` sidecar, typo-hinting strict preflight validator, plus `qa_sheet.jpg`, `poster.png`, and `timeline.json`.
+
+---
+
+## Documentation
+
+- [`SKILL.md`](SKILL.md) — Compact agent schema & workflow
+- [`references/visual_craft_guide.md`](references/visual_craft_guide.md) — Vanishing points, oil painting physics & Head-Tail continuity
+- [`references/typography_guide.md`](references/typography_guide.md) — Font pairing rules, video editing techniques & unlisted-font learning
+- [`references/storyboard_guide.md`](references/storyboard_guide.md) — 6-beat storytelling arc
+- [`references/audio_vibe_guide.md`](references/audio_vibe_guide.md) — Prosody, affect & music ducking
+- [`references/capture_guide.md`](references/capture_guide.md) — Live UI & 3D orbit capture (Browser MCP friendly)
+- [`references/presets_guide.md`](references/presets_guide.md) — Video presets & intake guide
+
+## Tests
 
 ```bash
 python -m unittest discover -s tests -v
 ```
-All 9 bundled Google Fonts ship with their full official SIL Open Font License 1.1 texts under [`fonts/LICENSES/`](fonts/LICENSES/).
-
-## Features
-
-- **4 Modular Video Presets (`presets/`) & 5 Addressable Modules (`modules/`):** `minimal`, `funky`, `high_impact`, `business` presets backed by editable `modules/layouts.json`, `animations.json`, `backdrops.json`, `transitions.json`, and `carousels.json` — tweak any rule even after rendering
-- **Aspect-Ratio-First Safe Zones:** Asks **landscape (`16:9`) / portrait (`9:16`) / `4:5` / `1:1`** first; enforces universal TikTok/Reels/Shorts safe box (`x:120–780, y:288–1248` with dialogue at `y=0.585`) plus `--preview --safe-zones` debug guides (auto-stripped on final export!)
-- **11 Scene Templates & 12 Transitions:** `title_echo`, `halftone_dossier`, `article_highlight`, `marquee_focus`, `stat_slam`, `diagram_flow`, `diagram_rays`, `compare_cards`, `tile_slam`, `scramble_text`, `media_showcase` · `split_invert`, `torn_wipe`, `push_left`, `push_up`, `zoom_blur`, `glitch_invert`, `ink_splatter`, `stretch_cut`, `whip_left`, `whip_right`, `flash_white`, `fade` (+ `cut`)
-- **Platform Exports & Broadcast Delivery:** `--platform youtube|reel|tiktok|x|web`, optional `--hw` GPU encode, explicit **BT.709** color tags, `16:9`/`9:16`/`1:1`/`4:5`, sequential clip reader with `"clip_start"`/`"clip_end"` trimming, **stereo 48 kHz** mix + **two-pass `loudnorm`** (−16 LUFS), and auto **`.srt` sidecar** export
-- **Bundled Poster Font Pairings (SIL OFL):** `swiss`, `editorial`, `brutalist` (`Space Grotesk`, `Anton`, `Inter`, `Playfair Display`, `Bebas Neue`, `Syne`, `JetBrains Mono`, `Space Mono`, `UnifrakturMaguntia`)
-- **Tactile Paper, Shapes & Framing:** Procedural warm newsprint fiber texture, **9 cutout shapes** (`circle`, `hex`, `octagon`, `wafer`, `arch`, `pill`, `diamond`, `torn`, `rect`) with contact shadows + auto-preserved PNG alpha silhouettes, optional Wikimedia Commons CC image fetcher (`scripts/fetch_images.py`), halftone dots, and unobscured poster-safe headlines
-- **Live Video Clip Support:** Drop `.mp4` / `.webm` / `.mov` UI recordings or 3D turntables right into `assets/` and reference them with `"clip"` or `"image"`
-- **Broadcast Audio, Vibe & QA:** Behavioral prosody modulation (`curiosity`, `investigative`, `hype`, `calm`, `auto`) via per-beat rate/pitch/pauses, optional `"audio_ref"` acoustic vibe matching, optional `"music_track"` vibe-EQ + sidechain ducking, neural `WordBoundary` captions, frame-snapped cuts, `loudnorm` (−16 LUFS), plus auto `qa_sheet.jpg`, `poster.png`, and `timeline.json`
-- **Browser MCP Friendly:** Works natively alongside Playwright / Chrome DevTools / Puppeteer MCPs (see [`references/capture_guide.md`](references/capture_guide.md))
-
-See [`SKILL.md`](SKILL.md) for the compact schema and [`references/storyboard_guide.md`](references/storyboard_guide.md) for the 6-beat storytelling guide.
 
 ## License
 

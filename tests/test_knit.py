@@ -355,5 +355,55 @@ class TestEndToEndCLI(unittest.TestCase):
             self.assertLessEqual(float(m_max.group(1)), 0.0, f"Audio clipping: {vd}")
 
 
+class TestFontPairingAndImageGen(unittest.TestCase):
+    def test_font_module_and_dynamic_pairing(self):
+        import font_pairing as fp
+        data = rv.load_module("fonts")
+        self.assertIn("pairings", data)
+        self.assertIn("editing_techniques", data)
+        self.assertGreaterEqual(len(fp.list_all_pairings()), 7)
+
+        cls = fp.classify_font("Georgia")
+        self.assertEqual(cls["class_id"], "serif_editorial")
+        ok, _ = fp.check_pair_harmony("serif_editorial", "humanist_grotesk")
+        self.assertTrue(ok)
+        bad, msg = fp.check_pair_harmony("serif_editorial", "serif_editorial")
+        self.assertFalse(bad)
+        self.assertIn("compete", msg.lower())
+
+        spec = fp.synthesize_font_pair("Georgia+Calibri")
+        self.assertEqual(spec["technique"], "editorial_authority")
+        self.assertTrue(spec["matched_any"])
+        self.assertEqual(spec["warnings"], [])
+
+    def test_image_gen_delta_prompt_and_head_tail_qa(self):
+        import generate_images as gi
+        full = gi.compile_visual_prompt("Stone archway", style="oil_classical", perspective="2_point")
+        self.assertFalse(full["delta_mode"])
+        delta = gi.compile_visual_prompt("unused", style="oil_classical", has_head_ref=True, delta="dolly in 2m")
+        self.assertTrue(delta["delta_mode"])
+        self.assertIn("dolly in 2m", delta["prompt"])
+
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            sb = {
+                "preset": "high_impact",
+                "aspect": "16:9",
+                "world_bible": {"style": "oil_classical", "perspective": "2_point", "lighting": "rembrandt"},
+                "scenes": [
+                    {"type": "title_echo", "title": "Anchor", "image_prompt": "Wide monolith", "visual": {"role": "anchor"}},
+                    {"type": "media_showcase", "title": "Tail", "image_prompt": "Closer view", "visual": {"role": "tail", "delta": "dolly in", "chain_from_prev": True}},
+                ],
+            }
+            res = gi.ensure_storyboard_images(sb, d / "assets", engine="procedural", qa_continuity=True, match_tone=0.25)
+            self.assertEqual(len(res), 2)
+            self.assertEqual(res[1]["qa"]["status"], "PASS")
+            self.assertTrue((d / "assets" / "continuity.json").exists())
+            mismatch = d / "mismatch.png"
+            gi.generate_image("High key tower", mismatch, engine="procedural", style="minimal_studio", perspective="3_point_low", lighting="studio_clean")
+            bad = gi.evaluate_head_tail_qa(res[0]["path"], mismatch, aspect="16:9")
+            self.assertEqual(bad["status"], "FAIL")
+
+
 if __name__ == "__main__":
     unittest.main()
