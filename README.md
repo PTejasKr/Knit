@@ -78,4 +78,6 @@ See [`SKILL.md`](SKILL.md) for the compact schema and [`references/storyboard_gu
 
 ## License
 
-See [LICENSE](LICENSE).
+Code is licensed under the **Apache License 2.0** — see [LICENSE](LICENSE) and [NOTICE](NOTICE). Commercial use, closed-source integration, and redistribution are permitted with attribution and notice of changes.
+
+Bundled fonts in `fonts/` remain under their own **SIL Open Font License 1.1** texts in [`fonts/LICENSES/`](fonts/LICENSES/). External runtime tools (`ffmpeg`, `edge-tts`) retain their respective upstream licenses and are not bundled here.
