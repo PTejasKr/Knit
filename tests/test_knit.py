@@ -487,6 +487,55 @@ class TestFontPairingAndImageGen(unittest.TestCase):
         err = ms.handle_message({"jsonrpc": "2.0", "id": 4, "method": "nope/method"})
         self.assertEqual(err["error"]["code"], -32601)
 
+    def test_qa_failsafes_debug_tag_emoji_platform_hw_offline_tts(self):
+        import io
+        import os
+        import unittest.mock as mock
+        import generate_images as gi
+
+        # 1) Emoji/symbol detection warns before rendering blank boxes
+        self.assertEqual(rv.has_unsupported_script("Ship it 🚀"), "Emoji/Symbol")
+        self.assertEqual(rv.has_unsupported_script("Done ✅"), "Emoji/Symbol")
+        _, warns = rv.validate_storyboard({"scenes": [{"type": "title_echo", "title": "Launch 🚀", "narration": "Go."}]})
+        self.assertTrue(any("Emoji/Symbol" in w for w in warns), warns)
+
+        # 2) Procedural images have NO debug tag unless debug_overlay=True
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            p_clean = d / "clean.png"
+            p_dbg = d / "dbg.png"
+            gi.generate_image("Monolith", p_clean, engine="procedural", style="editorial_collage", perspective="3_point_low", debug_overlay=False)
+            gi.generate_image("Monolith", p_dbg, engine="procedural", style="editorial_collage", perspective="3_point_low", debug_overlay=True)
+            a_clean = np.asarray(Image.open(p_clean).convert("RGB"))
+            a_dbg = np.asarray(Image.open(p_dbg).convert("RGB"))
+            # Top-left badge region differs ONLY when debug_overlay=True
+            self.assertGreater(float(np.mean(np.abs(a_clean[:44, :260].astype(float) - a_dbg[:44, :260].astype(float)))), 5.0)
+            # 3) --require-api-images fails fast when no API key is present
+            with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "", "GOOGLE_API_KEY": "", "FAL_KEY": ""}, clear=False):
+                with self.assertRaises(RuntimeError) as ctx:
+                    gi.generate_image("Hero", d / "fail.png", engine="auto", allow_procedural_fallback=False)
+                self.assertIn("IMAGE_GEN_ERROR", str(ctx.exception))
+
+        # 4) --platform reel sets default 9:16 aspect
+        self.assertEqual(rv.PLATFORM_EXPORTS["reel"]["aspect"], "9:16")
+        self.assertEqual(rv.PLATFORM_EXPORTS["tiktok"]["aspect"], "9:16")
+        self.assertEqual(rv.PLATFORM_EXPORTS["youtube"]["aspect"], "16:9")
+
+        # 5) detect_hw_encoder returns None cleanly when encoder probe fails (no crash!)
+        with mock.patch("subprocess.run") as mrun:
+            mrun.side_effect = [
+                mock.Mock(returncode=0, stdout=" V..... h264_nvenc NVIDIA NVENC\n", stderr=""),
+                mock.Mock(returncode=1, stdout="", stderr="Cannot load libcuda.so.1"),
+            ]
+            self.assertIsNone(rv.detect_hw_encoder())
+
+        # 6) Offline TTS error message names missing espeak-ng/espeak on Linux
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.object(sys, "platform", "linux"), mock.patch("shutil.which", return_value=None):
+                ok = rv._synth_offline("Hello", Path(td) / "o.wav")
+            self.assertFalse(ok)
+            self.assertIn("espeak", rv._LAST_OFFLINE_TTS_ERROR)
+
 
 if __name__ == "__main__":
     unittest.main()

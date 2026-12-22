@@ -8,7 +8,7 @@ An **assistive, low-token, deterministic 30 fps demo & explainer video tool** bu
   </a>
 </p>
 
-> **[Watch / download the full 1080p 30 fps narrated demo (`assets/knit_demo.mp4`, 73 s, 10.9 MB)](assets/knit_demo.mp4)** — generated entirely by Knit itself.
+> **[Watch / download the full 1080p 30 fps sample demo (`assets/knit_demo.mp4`, 73 s, 10.9 MB)](assets/knit_demo.mp4)** — pre-rendered sample clip (original storyboard JSON is not committed in this repo).
 
 Instead of burning 10,000+ tokens writing React/Remotion/AE code, the agent writes a compact ~60-line `storyboard.json`. Knit's local Python scripts handle everything else: **asset extraction**, **Nano Banana image/graphic generation with Head-Tail continuity**, **dynamic font pairing (including unlisted system fonts)**, **live browser/3D capture**, **`edge-tts` / offline narration with behavioral prosody**, **word-highlight captions**, **transitions & diagrams**, **procedural SFX**, **strict preflight validation**, and **`loudnorm` BT.709 MP4 rendering**.
 
@@ -79,7 +79,8 @@ python "<SKILL_DIR>/scripts/render_video.py" ./my_demo
 ```
 
 ### Key CLI Flags (`scripts/render_video.py`)
-- **Style & Format:** `--preset minimal|funky|high_impact|business`, `--platform youtube|reel|tiktok|x|web`, `--color-grade auto|editorial_noir|warm_documentary|executive_clean|kinetic_pop|golden_cinema|blueprint_lab|none`, `--preview`, `--safe-zones`, `--hw`
+- **Style & Format:** `--preset minimal|funky|high_impact|business`, `--platform youtube|reel|tiktok|x|web` *(sets default aspect: `reel`/`tiktok`→`9:16`, others→`16:9`; warns if storyboard overrides it)*, `--color-grade auto|editorial_noir|warm_documentary|executive_clean|kinetic_pop|golden_cinema|blueprint_lab|none`, `--preview`, `--safe-zones`, `--hw` *(probes encoder with a test frame and falls back to `libx264` with warning if unavailable)*
+- **Image / Graphic Failsafes:** `--debug-overlay` *(off by default — procedural images are clean)*, `--require-api-images` *(exit code 4 instead of procedural fallback when no API key is set)*, `--strict-narration` *(exit code 2 if any scene lacks narration while TTS is enabled)*
 - **Subtitles & Language:** `--narration-lang en|hi|hinglish|es|fr|...`, `--subtitle-lang en|match` *(default `en` — captions & `.srt` stay in **English** even when TTS speaks Hindi, Hinglish, or other languages via per-scene `"subtitle_en"`)*
 - **Image / Graphic Generation:** `--image-engine auto|nano_banana|imagen|fal|wikimedia|procedural`, `--image-model nano_banana_3|nano_banana_pro|nano_banana_2|nano_banana_1`, `--visual-style <style>`, `--qa-continuity`, `--match-tone <0.0-1.0>`, `--no-gen`
 - **Audio & Safety:** `--tts-engine auto|edge|offline|none` (**fails loudly with exit code 2** if all TTS fails), `--allow-silent-tts`, `--allow-placeholders` (missing media fails with exit code 3 by default), `--lenient`, `--no-tts`, `--no-sfx`
@@ -132,6 +133,10 @@ Some optional backends send prompts, text, or reference images to external servi
 - **Long narration (warns, exits `0`):** Over 65 words in one scene or 220 words total prints a warning with the estimated runtime (~150 WPM) while still completing. Set `"max_duration": <seconds>` in `storyboard.json` to turn overruns into a hard validation error.
 - **Hindi / Devanagari text & highlights:** `Noto Sans Devanagari` is bundled for glyph coverage (no `?` tofu boxes). Complex conjunct and *matra* shaping requires Pillow built with `libraqm` / HarfBuzz (`PIL.features.check("raqm")`); when unavailable, Knit emits a warning. Note that `article_highlight` strips Devanagari dandas (`।`, `॥`) when matching highlight words, and burned-in captions use **karaoke word-by-word highlighting** (so only the currently spoken word sits inside the active pill — a neighboring word like `है।` naturally sits outside `परीक्षण`'s pill).
 - **Platform TTS untested paths:** The Linux `espeak-ng`/`espeak` fallback and remote `generate_images.py` backends (`nano_banana`, `imagen`, `fal`) were not exercised in offline/keyless test runs.
+- **Unofficial `edge-tts` endpoint:** Default cloud narration uses `edge-tts`, which calls Microsoft Edge's read-aloud endpoint (not a formally documented public API). Use `--tts-engine offline` for fully local speech (`Windows SAPI`, macOS `say`, or Linux `espeak-ng`/`espeak`).
+- **Wikimedia attribution:** `scripts/fetch_images.py` saves license & source metadata into `assets/credits.json`, but Knit does **not** automatically burn credit text onto video frames — add required attribution in an end card or video description.
+- **Emoji & unsupported scripts:** None of the 10 bundled fonts include emoji, Arabic, CJK, Japanese, Korean, or Thai glyphs; `validate_storyboard()` warns before render so they don't appear silently as blank boxes.
+- **Optional `--strict-narration` & `--require-api-images`:** By default, empty narration warns (exits `0`) and missing image API keys warn + fall back to clean offline procedural plates (debug tag off unless `--debug-overlay` is passed). Pass `--strict-narration` (exit `2`) or `--require-api-images` (exit `4`) in strict batch pipelines.
 
 ## Tests
 

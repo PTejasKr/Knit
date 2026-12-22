@@ -185,7 +185,7 @@ def _has_raqm() -> bool:
 
 
 def has_unsupported_script(text: str) -> str | None:
-    """Flag scripts without a bundled fallback font (prevents silent '?' tofu boxes)."""
+    """Flag scripts & symbols (incl. emoji/checkmarks) without a bundled fallback font (prevents '?' tofu boxes)."""
     for ch in text:
         cp = ord(ch)
         if 0x0600 <= cp <= 0x06FF:
@@ -198,6 +198,8 @@ def has_unsupported_script(text: str) -> str | None:
             return "Korean"
         if 0x0E00 <= cp <= 0x0E7F:
             return "Thai"
+        if (0x1F000 <= cp <= 0x1FAFF) or (0x2600 <= cp <= 0x27BF) or (0x2300 <= cp <= 0x23FF) or cp in (0xFE0F, 0x200D):
+            return "Emoji/Symbol"
     return None
 
 
@@ -845,8 +847,13 @@ def probe_duration(path: Path) -> float:
         return 0.0
 
 
+_LAST_OFFLINE_TTS_ERROR = ""
+
+
 def _synth_offline(text: str, out_wav: Path, rate_str: str = "+0%") -> bool:
     """Zero-internet local OS speech fallback: Windows SAPI, macOS say, or Linux espeak-ng/espeak."""
+    global _LAST_OFFLINE_TTS_ERROR
+    _LAST_OFFLINE_TTS_ERROR = ""
     try:
         pct = int(str(rate_str).replace("%", "").replace("+", "").strip() or "0")
     except Exception:
@@ -865,25 +872,42 @@ def _synth_offline(text: str, out_wav: Path, rate_str: str = "+0%") -> bool:
             )
             env = {**os.environ, "KNIT_TTS_OUT": str(out_wav), "KNIT_TTS_TXT": text}
             r = subprocess.run(["powershell", "-NoProfile", "-Command", ps],
-                               capture_output=True, timeout=45, env=env)
-            return r.returncode == 0 and out_wav.exists() and out_wav.stat().st_size > 1000
-        if sys.platform == "darwin" and shutil.which("say"):
+                               capture_output=True, text=True, timeout=45, env=env)
+            ok = r.returncode == 0 and out_wav.exists() and out_wav.stat().st_size > 1000
+            if not ok:
+                err_txt = (r.stderr or r.stdout or "empty output").strip().splitlines()
+                _LAST_OFFLINE_TTS_ERROR = f"Windows SAPI failed ({err_txt[-1] if err_txt else 'no output'})"
+            return ok
+        if sys.platform == "darwin":
+            if not shutil.which("say"):
+                _LAST_OFFLINE_TTS_ERROR = "macOS 'say' binary not found on PATH"
+                return False
             wpm = max(110, min(260, int(round(175 * (1.0 + pct / 100.0)))))
             aiff = out_wav.with_suffix(".aiff")
-            r = subprocess.run(["say", "-r", str(wpm), "-o", str(aiff), text], capture_output=True, timeout=45)
+            r = subprocess.run(["say", "-r", str(wpm), "-o", str(aiff), text], capture_output=True, text=True, timeout=45)
             if r.returncode == 0 and aiff.exists() and shutil.which("ffmpeg"):
                 subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(aiff), str(out_wav)], capture_output=True)
                 try:
                     aiff.unlink()
                 except Exception:
                     pass
-                return out_wav.exists() and out_wav.stat().st_size > 1000
+                ok = out_wav.exists() and out_wav.stat().st_size > 1000
+                if not ok:
+                    _LAST_OFFLINE_TTS_ERROR = "macOS 'say' produced empty WAV after ffmpeg conversion"
+                return ok
+            _LAST_OFFLINE_TTS_ERROR = f"macOS 'say' failed ({(r.stderr or 'unknown error').strip()[:120]})"
+            return False
         for bin_name in ("espeak-ng", "espeak"):
             if shutil.which(bin_name):
                 wpm = max(110, min(260, int(round(165 * (1.0 + pct / 100.0)))))
-                r = subprocess.run([bin_name, "-s", str(wpm), "-w", str(out_wav), text], capture_output=True, timeout=45)
-                return r.returncode == 0 and out_wav.exists() and out_wav.stat().st_size > 1000
-    except Exception:
+                r = subprocess.run([bin_name, "-s", str(wpm), "-w", str(out_wav), text], capture_output=True, text=True, timeout=45)
+                ok = r.returncode == 0 and out_wav.exists() and out_wav.stat().st_size > 1000
+                if not ok:
+                    _LAST_OFFLINE_TTS_ERROR = f"'{bin_name}' exited {r.returncode} ({(r.stderr or 'no output').strip()[:120]})"
+                return ok
+        _LAST_OFFLINE_TTS_ERROR = "offline TTS unavailable: neither 'espeak-ng' nor 'espeak' found on PATH"
+    except Exception as e:
+        _LAST_OFFLINE_TTS_ERROR = f"offline TTS error: {e}"
         return False
     return False
 
@@ -1031,13 +1055,19 @@ def synthesize_scene_audio(scenes: list[dict], work_dir: Path, voice: str, rate:
                         rec["tts_status"] = "offline"
                         synthesized = True
 
-            # 3) Loud silent-fallback marker (caller decides whether to fail via --strict-tts!)
+            # 3) Loud silent-fallback marker with exact failing engine & reason!
             if not synthesized:
                 rec["tts_status"] = "silent_fallback"
+                reasons = []
+                if tts_engine in ("auto", "edge"):
+                    reasons.append("edge-tts failed")
+                if tts_engine in ("auto", "offline"):
+                    reasons.append(_LAST_OFFLINE_TTS_ERROR or "offline OS TTS failed")
+                rec["tts_error"] = "; ".join(reasons) or f"engine '{tts_engine}' produced no audio"
                 est_dur = max(float(explicit_dur or 0.0), max(2.2, len(narr.split()) / 2.8))
                 rec["duration"] = est_dur
                 rec["words"] = _estimate_words(est_dur)
-                print(f"  [TTS_SILENT_FALLBACK scene {i+1}] No TTS engine produced audio.", file=sys.stderr)
+                print(f"  [TTS_SILENT_FALLBACK scene {i+1}] {rec['tts_error']}", file=sys.stderr)
         elif narr:
             est_dur = max(float(explicit_dur or 0.0), max(2.2, len(narr.split()) / 2.7))
             rec["duration"] = est_dur
@@ -1128,11 +1158,11 @@ def draw_safe_zone_overlay(frame: np.ndarray, layout: dict[str, Any]) -> np.ndar
 PRESETS_DIR = Path(__file__).resolve().parent.parent / "presets"
 
 PLATFORM_EXPORTS: dict[str, dict[str, Any]] = {
-    "youtube": {"v_args": ["-preset", "medium", "-crf", "18"], "a_bitrate": "192k"},
-    "reel":    {"v_args": ["-preset", "fast", "-crf", "22", "-maxrate", "8000k", "-bufsize", "16000k"], "a_bitrate": "128k"},
-    "tiktok":  {"v_args": ["-preset", "fast", "-crf", "22", "-maxrate", "6000k", "-bufsize", "12000k"], "a_bitrate": "128k"},
-    "x":       {"v_args": ["-preset", "fast", "-crf", "22", "-maxrate", "5000k", "-bufsize", "10000k"], "a_bitrate": "128k"},
-    "web":     {"v_args": ["-preset", "fast", "-crf", "23", "-maxrate", "4000k", "-bufsize", "8000k"], "a_bitrate": "128k"},
+    "youtube": {"aspect": "16:9", "v_args": ["-preset", "medium", "-crf", "18"], "a_bitrate": "192k"},
+    "reel":    {"aspect": "9:16", "v_args": ["-preset", "fast", "-crf", "22", "-maxrate", "8000k", "-bufsize", "16000k"], "a_bitrate": "128k"},
+    "tiktok":  {"aspect": "9:16", "v_args": ["-preset", "fast", "-crf", "22", "-maxrate", "6000k", "-bufsize", "12000k"], "a_bitrate": "128k"},
+    "x":       {"aspect": "16:9", "v_args": ["-preset", "fast", "-crf", "22", "-maxrate", "5000k", "-bufsize", "10000k"], "a_bitrate": "128k"},
+    "web":     {"aspect": "16:9", "v_args": ["-preset", "fast", "-crf", "23", "-maxrate", "4000k", "-bufsize", "8000k"], "a_bitrate": "128k"},
 }
 
 
@@ -1149,14 +1179,27 @@ def load_preset(name: str | None) -> dict[str, Any]:
 
 
 def detect_hw_encoder() -> str | None:
-    """Detect fastest available H.264 hardware encoder (optional --hw)."""
+    """Detect AND actually probe fastest working H.264 hardware encoder (falls back safely to None/libx264)."""
     try:
         out = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True, timeout=8).stdout
     except Exception:
         return None
     for enc in ("h264_nvenc", "h264_videotoolbox", "h264_qsv", "h264_amf"):
-        if enc in out:
-            return enc
+        if enc not in out:
+            continue
+        # Live 1-frame probe catches encoders compiled into ffmpeg without working GPU/CUDA drivers!
+        try:
+            probe = subprocess.run(
+                ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=black:s=256x256:d=0.1",
+                 "-frames:v", "1", "-c:v", enc, "-f", "null", "-"],
+                capture_output=True, text=True, timeout=8,
+            )
+            if probe.returncode == 0:
+                return enc
+            err = (probe.stderr or "").strip().splitlines()
+            print(f"  [warn] Hardware encoder '{enc}' unavailable ({err[-1] if err else 'probe failed'}); trying next / libx264.", file=sys.stderr)
+        except Exception as e:
+            print(f"  [warn] Hardware encoder '{enc}' probe error ({e}); trying next / libx264.", file=sys.stderr)
     return None
 
 
@@ -2567,9 +2610,9 @@ def main() -> int:
     ap.add_argument("output", nargs="?", help="Output .mp4 path (defaults to <folder>/output.mp4)")
     ap.add_argument("--preset", choices=["minimal", "funky", "high_impact", "business"],
                     help="Override preset (minimal | funky | high_impact | business)")
-    ap.add_argument("--platform", choices=list(PLATFORM_EXPORTS.keys()), default="youtube",
-                    help="Export target preset (youtube | reel | tiktok | x | web)")
-    ap.add_argument("--hw", action="store_true", help="Auto-use GPU H.264 encoder if available")
+    ap.add_argument("--platform", choices=list(PLATFORM_EXPORTS.keys()), default=None,
+                    help="Export target preset & default aspect (youtube|x|web=16:9, reel|tiktok=9:16)")
+    ap.add_argument("--hw", action="store_true", help="Probe & auto-use GPU H.264 encoder if working, else libx264")
     ap.add_argument("--safe-zones", action="store_true", help="Draw UI safe-zone guides (preview only!)")
     ap.add_argument("--preview", action="store_true", help="Fast half-res preview")
     ap.add_argument("--tts-engine", choices=["auto", "edge", "offline", "none"], default="auto",
@@ -2592,6 +2635,9 @@ def main() -> int:
     ap.add_argument("--qa-continuity", action="store_true", help="Run OpenCV/LAB Head-Tail continuity QA")
     ap.add_argument("--match-tone", type=float, default=0.0, help="Subtle LAB tone match (0.0-1.0) toward Head frame")
     ap.add_argument("--no-gen", action="store_true", help="Skip auto-generating image_prompt/visual plates")
+    ap.add_argument("--debug-overlay", action="store_true", help="Draw STYLE | PERSPECTIVE | ROLE debug tag on procedural images")
+    ap.add_argument("--require-api-images", action="store_true", help="Fail (exit 4) instead of falling back to procedural plates when no API key is set")
+    ap.add_argument("--strict-narration", action="store_true", help="Fail (exit 2) if any scene has empty narration while TTS is enabled")
     ap.add_argument("--color-grade", default=None,
                     help="Filmic color-science profile (auto|editorial_noir|warm_documentary|executive_clean|kinetic_pop|golden_cinema|blueprint_lab|none)")
     ap.add_argument("--narration-lang", default=None, help="Spoken TTS language code (en|hi|hinglish|es|fr|de|ja|...)")
@@ -2656,7 +2702,18 @@ def main() -> int:
     if preset:
         print(f"Preset: {preset.get('label', preset_name)} ({preset_name})", flush=True)
 
-    aspect = resolve_aspect(sb.get("aspect") if "aspect" in sb else preset.get("aspect", "16:9"))
+    # Resolve aspect ratio: explicit storyboard aspect > explicit --platform default > preset default > 16:9
+    platform_name = args.platform or sb.get("platform") or "youtube"
+    plat_cfg = PLATFORM_EXPORTS.get(platform_name, PLATFORM_EXPORTS["youtube"])
+    plat_aspect = plat_cfg.get("aspect", "16:9")
+    if "aspect" in sb:
+        aspect = resolve_aspect(sb["aspect"])
+        if args.platform and aspect != plat_aspect:
+            print(f"  [warn] --platform {args.platform} expects {plat_aspect}, but storyboard sets aspect '{aspect}'. Using '{aspect}'.", file=sys.stderr, flush=True)
+    elif args.platform:
+        aspect = resolve_aspect(plat_aspect)
+    else:
+        aspect = resolve_aspect(preset.get("aspect", plat_aspect))
     layout = get_layout(aspect)
     if args.preview:
         w = int(layout.get("preview_width", 960))
@@ -2694,11 +2751,17 @@ def main() -> int:
         img_model = args.image_model if args.image_model != "nano_banana_3" else sb.get("image_model", "nano_banana_3")
         img_style = args.visual_style or sb.get("visual_style")
         mt = args.match_tone if args.match_tone > 0.0 else float(sb.get("match_tone", 0.0))
-        gen_recs = gimg.ensure_storyboard_images(
-            sb, assets_dir, engine=img_eng, model=img_model, style=img_style,
-            video_preset=preset_name, aspect=aspect, match_tone=mt,
-            qa_continuity=args.qa_continuity or bool(sb.get("qa_continuity", False)),
-        )
+        try:
+            gen_recs = gimg.ensure_storyboard_images(
+                sb, assets_dir, engine=img_eng, model=img_model, style=img_style,
+                video_preset=preset_name, aspect=aspect, match_tone=mt,
+                qa_continuity=args.qa_continuity or bool(sb.get("qa_continuity", False)),
+                debug_overlay=bool(args.debug_overlay),
+                allow_procedural_fallback=not bool(args.require_api_images),
+            )
+        except RuntimeError as e:
+            print(f"ERROR: {e}", file=sys.stderr, flush=True)
+            return 4
         if gen_recs:
             print(f"Generated/verified {len(gen_recs)} visual plate(s) (engine={img_eng}):", flush=True)
             for gr in gen_recs:
@@ -2742,6 +2805,12 @@ def main() -> int:
             print(f"  [warn] music_track not found: {mp}", file=sys.stderr)
 
     tts_engine = "none" if args.no_tts else args.tts_engine
+    empty_narr_scenes = [i + 1 for i, s in enumerate(scenes) if not (s.get("narration") or "").strip()]
+    if tts_engine != "none" and empty_narr_scenes:
+        print(f"NARRATION_WARNING: {len(empty_narr_scenes)}/{len(scenes)} scene(s) have empty narration and will render as silent holds (scenes: {empty_narr_scenes}).", file=sys.stderr, flush=True)
+        if args.strict_narration:
+            print("ERROR: Empty narration rejected under --strict-narration.", file=sys.stderr, flush=True)
+            return 2
     narration_lang = str(args.narration_lang or sb.get("narration_lang") or "en").lower()
     subtitle_lang = str(args.subtitle_lang or sb.get("subtitle_lang") or "en").lower()
     active_grade = args.color_grade or sb.get("color_grade") or "auto"
@@ -2754,10 +2823,12 @@ def main() -> int:
                                       narration_lang=narration_lang, subtitle_lang=subtitle_lang)
     silent_scenes = [i + 1 for i, r in enumerate(tts_recs) if r.get("tts_status") == "silent_fallback"]
     if silent_scenes:
-        msg = f"TTS_WARNING: {len(silent_scenes)}/{len(scenes)} scene(s) fell back to SILENCE (scenes: {silent_scenes})."
+        reasons = sorted({str(r.get("tts_error") or "unknown error") for r in tts_recs if r.get("tts_status") == "silent_fallback"})
+        detail = "; ".join(reasons)
+        msg = f"TTS_WARNING: {len(silent_scenes)}/{len(scenes)} scene(s) fell back to SILENCE (scenes: {silent_scenes}) — {detail}."
         print(msg, file=sys.stderr, flush=True)
         if not args.allow_silent_tts:
-            print("ERROR: Narration failed (default is fail-fast). Fix network/TTS, use --tts-engine offline, "
+            print(f"ERROR: Narration failed ({detail}). Fix network/TTS, install espeak-ng/espeak for --tts-engine offline, "
                   "or pass --allow-silent-tts to override.", file=sys.stderr, flush=True)
             return 2
 
@@ -2798,10 +2869,12 @@ def main() -> int:
 
     # Two-pass loudnorm (accurate -16 LUFS, zero opening pump) + BT.709 color tags + platform preset!
     loud_filter = measure_loudnorm(wav_path)
-    plat = PLATFORM_EXPORTS.get(args.platform, PLATFORM_EXPORTS["youtube"])
+    plat = PLATFORM_EXPORTS.get(platform_name, PLATFORM_EXPORTS["youtube"])
     hw_enc = detect_hw_encoder() if args.hw else None
+    if args.hw and not hw_enc:
+        print("  [warn] No working hardware H.264 encoder detected — falling back to libx264.", file=sys.stderr, flush=True)
     if hw_enc:
-        v_codec = ["-c:v", hw_enc, "-b:v", "6000k" if args.platform in ("x", "web") else "10000k"]
+        v_codec = ["-c:v", hw_enc, "-b:v", "6000k" if platform_name in ("x", "web") else "10000k"]
     elif args.preview:
         v_codec = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
                    "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709"]
@@ -2825,7 +2898,7 @@ def main() -> int:
                         layout=layout, show_safe_zones=bool(args.safe_zones and args.preview),
                         color_grade=active_grade)
 
-    print(f"Rendering {len(scenes)} scenes [{args.platform}/{hw_enc or 'libx264'}] {w}x{h} @ {fps}fps -> {out_path.name}", flush=True)
+    print(f"Rendering {len(scenes)} scenes [{platform_name}/{hw_enc or 'libx264'}] {w}x{h} @ {fps}fps -> {out_path.name}", flush=True)
     prev_tail: np.ndarray | None = None
     frames_written = 0
     qa_tiles: list[tuple[str, np.ndarray]] = []

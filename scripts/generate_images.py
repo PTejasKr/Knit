@@ -587,6 +587,7 @@ def _draw_perspective_form(
 def _render_procedural(
     spec: dict[str, Any], prompt: str, out_path: Path, *,
     width: int = 1280, height: int = 720, chain_seed: int = 42, shot_index: int = 0,
+    debug_overlay: bool = False,
 ) -> Path:
     rng = np.random.default_rng(chain_seed)
     harm = spec.get("harmony") or {}
@@ -713,12 +714,13 @@ def _render_procedural(
         rgb = _apply_halftone_overlay(rgb, 10, 0.12)
 
     out_img = Image.fromarray(rgb)
-    od = ImageDraw.Draw(out_img)
-    tag = f"{style.upper()}  |  {persp.upper()}  |  {role.upper()}"
-    fnt = ImageFont.load_default()
-    tw = int(od.textlength(tag, font=fnt))
-    od.rectangle([18, 16, 18 + tw + 16, 38], fill=((22, 24, 28) if is_light_bg else c_dom))
-    od.text((26, 21), tag, fill=(242, 240, 234), font=fnt)
+    if debug_overlay:
+        od = ImageDraw.Draw(out_img)
+        tag = f"{style.upper()}  |  {persp.upper()}  |  {role.upper()}"
+        fnt = ImageFont.load_default()
+        tw = int(od.textlength(tag, font=fnt))
+        od.rectangle([18, 16, 18 + tw + 16, 38], fill=((22, 24, 28) if is_light_bg else c_dom))
+        od.text((26, 21), tag, fill=(242, 240, 234), font=fnt)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_img.save(out_path)
     return out_path
@@ -839,7 +841,8 @@ def generate_image(
     subjects_canon: dict[str, str] | None = None, head_ref: Path | str | None = None,
     tail_ref: Path | str | None = None, transparent: bool = False, accent_hex: str | None = None,
     match_tone: float = 0.0, qa_continuity: bool = False, chain_seed: int = 42,
-    shot_index: int = 0, force: bool = False,
+    shot_index: int = 0, force: bool = False, debug_overlay: bool = False,
+    allow_procedural_fallback: bool = True,
 ) -> dict[str, Any]:
     out = Path(out_path).resolve()
     style_id = resolve_style_id(style, video_preset)
@@ -850,7 +853,18 @@ def generate_image(
         aspect=aspect, role=role, delta=delta, world_bible=world_bible, subjects_canon=subjects_canon,
         has_head_ref=head_p is not None, has_tail_ref=tail_p is not None, transparent=transparent, accent_hex=accent_hex,
     )
+    req_eng = (engine or "auto").lower().strip()
     eng = _resolve_engine(engine)
+    fallback_from_auto = req_eng == "auto" and eng == "procedural"
+    if fallback_from_auto and not (out.exists() and not force):
+        msg = (
+            "IMAGE_GEN_WARNING: no GEMINI_API_KEY, GOOGLE_API_KEY, or FAL_KEY set — "
+            f"falling back to offline 'procedural' geometric plate for {out.name}. "
+            "Pass --engine procedural to silence, or --require-api-images to fail fast."
+        )
+        if not allow_procedural_fallback:
+            raise RuntimeError(msg.replace("IMAGE_GEN_WARNING", "IMAGE_GEN_ERROR"))
+        print(f"  [warn] {msg}", file=sys.stderr, flush=True)
     p_hash = hashlib.sha256(json.dumps({"p": spec["prompt"], "eng": eng, "m": model, "ar": aspect, "role": role, "idx": shot_index, "seed": chain_seed}, sort_keys=True).encode("utf-8")).hexdigest()[:12]
     used_model, cached = eng, False
     if out.exists() and not force:
@@ -872,7 +886,7 @@ def generate_image(
         used_model = "wikimedia-commons"
     else:
         w, h = aspect_to_size(aspect, 1280)
-        _render_procedural(spec, prompt, out, width=w, height=h, chain_seed=chain_seed, shot_index=shot_index)
+        _render_procedural(spec, prompt, out, width=w, height=h, chain_seed=chain_seed, shot_index=shot_index, debug_overlay=debug_overlay)
         used_model = "procedural-atelier-v1"
 
     if head_p and match_tone > 0.0 and not cached and out.exists():
@@ -883,6 +897,7 @@ def generate_image(
         "style": spec["style"], "perspective": spec["perspective"], "horizon_ratio": spec["horizon_ratio"],
         "lighting": spec["lighting"], "key_vector": spec["key_vector"], "role": role, "delta_mode": spec["delta_mode"],
         "head_ref": head_p.name if head_p else None, "tail_ref": tail_p.name if tail_p else None, "qa": qa,
+        "procedural_fallback": bool(fallback_from_auto),
     }
 
 
@@ -890,7 +905,8 @@ def ensure_storyboard_images(
     sb: dict[str, Any], assets_dir: Path, *,
     engine: str | None = None, model: str = "nano_banana_3", style: str | None = None,
     video_preset: str | None = None, aspect: str = "16:9", match_tone: float = 0.0,
-    qa_continuity: bool = False, force: bool = False,
+    qa_continuity: bool = False, force: bool = False, debug_overlay: bool = False,
+    allow_procedural_fallback: bool = True,
 ) -> list[dict[str, Any]]:
     assets_dir = Path(assets_dir)
     assets_dir.mkdir(parents=True, exist_ok=True)
@@ -933,6 +949,7 @@ def ensure_storyboard_images(
             world_bible=world_bible, subjects_canon=subjects_canon, head_ref=head_ref, tail_ref=tail_ref,
             transparent=bool(vis.get("transparent", False)), match_tone=match_tone,
             qa_continuity=qa_continuity, chain_seed=chain_seed, shot_index=idx, force=force,
+            debug_overlay=debug_overlay, allow_procedural_fallback=allow_procedural_fallback,
         )
         rec["id"] = f"s{idx+1:02d}"
         sc["image"] = out_name
@@ -983,6 +1000,8 @@ def main() -> int:
     ap.add_argument("--transparent", action="store_true")
     ap.add_argument("--match-tone", type=float, default=0.0)
     ap.add_argument("--qa-continuity", action="store_true")
+    ap.add_argument("--debug-overlay", action="store_true", help="Burn STYLE | PERSPECTIVE | ROLE debug tag onto procedural images.")
+    ap.add_argument("--require-api-images", action="store_true", help="Fail instead of falling back to procedural images when no API key is set.")
     ap.add_argument("--force", action="store_true")
     args = ap.parse_args()
     if args.list_styles:
@@ -999,7 +1018,7 @@ def main() -> int:
         assets_dir = Path(sb.get("assets_dir") or (sb_path.parent / "assets"))
         if not assets_dir.is_absolute():
             assets_dir = (sb_path.parent / assets_dir).resolve()
-        res = ensure_storyboard_images(sb, assets_dir, engine=args.engine, model=args.model, style=args.style, video_preset=sb.get("preset"), aspect=args.aspect or sb.get("aspect", "16:9"), match_tone=args.match_tone, qa_continuity=args.qa_continuity, force=args.force)
+        res = ensure_storyboard_images(sb, assets_dir, engine=args.engine, model=args.model, style=args.style, video_preset=sb.get("preset"), aspect=args.aspect or sb.get("aspect", "16:9"), match_tone=args.match_tone, qa_continuity=args.qa_continuity, force=args.force, debug_overlay=args.debug_overlay, allow_procedural_fallback=not args.require_api_images)
         print(f"GENERATED: {len(res)} plate(s) -> {assets_dir}")
         for r in res:
             qa_txt = f"  QA={r['qa']['status']}({r['qa']['score']})" if r.get("qa") else ""
@@ -1013,6 +1032,7 @@ def main() -> int:
         lighting=args.lighting, harmony=args.harmony, aspect=args.aspect, role=args.role,
         delta=args.delta, head_ref=args.head_ref, tail_ref=args.tail_ref, transparent=args.transparent,
         match_tone=args.match_tone, qa_continuity=args.qa_continuity, force=args.force,
+        debug_overlay=args.debug_overlay, allow_procedural_fallback=not args.require_api_images,
     ), indent=2))
     return 0
 
