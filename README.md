@@ -2,13 +2,15 @@
 
 An **assistive, low-token, deterministic 30 fps demo & explainer video tool** built for **developers and early-stage students** — compatible with **Claude Code**, **Hermes**, **Codex**, and any Agent Skills CLI. Sharp editing, retention psychology, and calibrated color science beat dumping thousands of tokens into AI video generation.
 
-<p align="center">
-  <a href="assets/knit_demo.mp4">
-    <img src="assets/knit_preview.gif" alt="Knit Demo Preview" width="100%" />
-  </a>
-</p>
+## Samples (`16:9` Landscape & `9:16` Portrait)
 
-> **[Watch / download the full 1080p 30 fps sample demo (`assets/knit_demo.mp4`, 73 s, 10.9 MB)](assets/knit_demo.mp4)** — pre-rendered sample clip (original storyboard JSON is not committed in this repo).
+| `16:9` Landscape (`1920×1080`, 30 fps, 46.6 s) | `9:16` Portrait (`1080×1920`, 30 fps, 46.6 s) |
+| :---: | :---: |
+| <a href="assets/knit_sample_16x9.mp4"><img src="assets/knit_sample_16x9.gif" alt="Knit 16:9 Sample Preview" width="520" /></a> | <a href="assets/knit_sample_9x16.mp4"><img src="assets/knit_sample_9x16.gif" alt="Knit 9:16 Sample Preview" width="164" /></a> |
+| **[Watch / download 16:9 MP4 (10.6 MB)](assets/knit_sample_16x9.mp4)** | **[Watch / download 9:16 MP4 (6.1 MB)](assets/knit_sample_9x16.mp4)** |
+
+> Both samples were rendered with Knit's `high_impact` preset, `editorial_noir` color grade, `swiss` font pair, BT.709 stereo 48 kHz AAC audio (−16 LUFS), and word-synced captions.
+> Also included: earlier long-form demo **[`assets/knit_demo.mp4`](assets/knit_demo.mp4)** (1080p 30 fps, 73 s, 10.9 MB · [preview GIF](assets/knit_preview.gif)).
 
 Instead of burning 10,000+ tokens writing React/Remotion/AE code, the agent writes a compact ~60-line `storyboard.json`. Knit's local Python scripts handle everything else: **asset extraction**, **Nano Banana image/graphic generation with Head-Tail continuity**, **dynamic font pairing (including unlisted system fonts)**, **live browser/3D capture**, **`edge-tts` / offline narration with behavioral prosody**, **word-highlight captions**, **transitions & diagrams**, **procedural SFX**, **strict preflight validation**, and **`loudnorm` BT.709 MP4 rendering**.
 
