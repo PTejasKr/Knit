@@ -35,9 +35,28 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import audio_vibe as av
-import color_grade as cg
-import font_pairing as fp_mod
-import generate_images as gimg
+
+EXTRAS_DIR = Path(__file__).resolve().parent.parent / "extras"
+
+
+def _extra_exists(name: str) -> bool:
+    return (EXTRAS_DIR / f"{name}.py").is_file()
+
+
+def _load_extra(name: str):
+    """Lazy-load an optional module from extras/ (never imported in the lean core path)."""
+    if name in sys.modules:
+        return sys.modules[name]
+    if EXTRAS_DIR.is_dir() and str(EXTRAS_DIR) not in sys.path:
+        sys.path.insert(0, str(EXTRAS_DIR))
+    try:
+        return importlib.import_module(name)
+    except ImportError as exc:
+        raise RuntimeError(
+            f"Optional module 'extras/{name}.py' is not installed. "
+            "Re-run install.ps1 -WithExtras (or ./install.sh --with-extras), "
+            f"or run 'python extras/{name}.py' manually from the repo."
+        ) from exc
 
 # ---------------------------------------------------------------------------
 # Color system & bundled SIL-OFL poster font pairings
@@ -1422,8 +1441,13 @@ class Renderer:
         self.preset = preset or {}
         self.layout = layout or get_layout("9:16" if h > w else "16:9")
         self.show_safe_zones = show_safe_zones
-        g_name, g_cfg = cg.resolve_grade_profile(color_grade, preset_name=self.preset.get("name"))
-        self.grader = cg.ColorGrader(g_name, g_cfg)
+        gc_raw = str(color_grade or "").strip().lower()
+        if gc_raw and gc_raw != "none":
+            cg = _load_extra("color_grade")
+            g_name, g_cfg = cg.resolve_grade_profile(color_grade, preset_name=self.preset.get("name"))
+            self.grader = cg.ColorGrader(g_name, g_cfg)
+        else:
+            self.grader = None
         self.s = min(w / 1920.0, h / 1080.0)  # Scale factor relative to 1080p
         self.is_vertical = h > w
         vig_strength = float(self.preset.get("vignette", 0.45))
@@ -1500,7 +1524,7 @@ class Renderer:
                                    borderMode=cv2.BORDER_REFLECT_101)
 
         # Unified Rec.709 filmic color grading applied across renders, clips & backdrops (keeps captions crisp!)
-        if self.grader.enabled:
+        if self.grader is not None and self.grader.enabled:
             frame = self.grader.apply(frame)
 
         if show_captions and words and stype not in ("scramble_text",):
@@ -2538,17 +2562,27 @@ def validate_storyboard(sb: Any, assets_dir: Path | None = None,
 
     fp = sb.get("font_pair")
     if fp is not None:
-        all_pairs = fp_mod.list_all_pairings()
-        if isinstance(fp, dict):
-            spec = fp_mod.synthesize_font_pair(fp)
-            warns.extend(spec.get("warnings") or [])
-        elif str(fp).lower() not in all_pairs and str(fp).lower() not in FONT_PAIRINGS:
-            spec = fp_mod.synthesize_font_pair(str(fp))
-            if spec.get("matched_any"):
-                warns.append(f"Dynamic font pair synthesized for '{fp}' -> {spec.get('resolved_roles')} (technique={spec.get('technique')})")
+        fp_key = str(fp).lower() if not isinstance(fp, dict) else ""
+        if not isinstance(fp, dict) and fp_key in FONT_PAIRINGS:
+            pass  # Built-in lean-core pairing — zero extra import
+        elif _extra_exists("font_pairing"):
+            fp_mod = _load_extra("font_pairing")
+            all_pairs = fp_mod.list_all_pairings()
+            if isinstance(fp, dict):
+                spec = fp_mod.synthesize_font_pair(fp)
                 warns.extend(spec.get("warnings") or [])
-            else:
-                target.append(f"Unknown font_pair '{fp}'. Valid: {', '.join(sorted(all_pairs))}")
+            elif fp_key not in all_pairs:
+                spec = fp_mod.synthesize_font_pair(str(fp))
+                if spec.get("matched_any"):
+                    warns.append(f"Dynamic font pair synthesized for '{fp}' -> {spec.get('resolved_roles')} (technique={spec.get('technique')})")
+                    warns.extend(spec.get("warnings") or [])
+                else:
+                    target.append(f"Unknown font_pair '{fp}'. Valid: {', '.join(sorted(all_pairs))}")
+        else:
+            target.append(
+                f"Unknown built-in font_pair '{fp}'. Valid: {', '.join(sorted(FONT_PAIRINGS))} "
+                "(install optional extras/font_pairing.py for unlisted/OS fonts)."
+            )
 
     pr = sb.get("preset")
     if pr is not None and not (PRESETS_DIR / f"{str(pr).lower().replace('-', '_')}.json").exists():
@@ -2657,9 +2691,12 @@ def validate_storyboard(sb: Any, assets_dir: Path | None = None,
     if "fonts" in sb:
         if not isinstance(sb["fonts"], dict):
             errors.append("'fonts' must be a JSON object mapping roles to font names.")
-        else:
+        elif _extra_exists("font_pairing"):
+            fp_mod = _load_extra("font_pairing")
             f_spec = fp_mod.synthesize_font_pair(sb["fonts"])
             warns.extend(f_spec.get("warnings") or [])
+        else:
+            warns.append("'fonts' role overrides require optional extras/font_pairing.py (ignoring overrides).")
 
     max_dur = sb.get("max_duration")
     if max_dur is not None:
@@ -2703,6 +2740,10 @@ def run_doctor(probe_hw: bool = True) -> dict[str, Any]:
         "pil_raqm_hindi_shaping": raqm_ok,
         "offline_tts": offline_tts,
         "api_keys_configured": api_keys,
+        "extras_available": {
+            m: _extra_exists(m)
+            for m in ("generate_images", "font_pairing", "color_grade", "fetch_images")
+        },
     }
 
 
@@ -2801,22 +2842,23 @@ def main() -> int:
     g_aud.add_argument("--subtitle-lang", choices=["en", "match"], default=None,
                        help="Subtitle language policy (default: en — English subtitles even when TTS speaks another language)")
 
-    g_img = ap.add_argument_group("Image Generation & Color")
+    g_img = ap.add_argument_group("Optional Extras (extras/ — opt-in only, never auto-run)")
+    g_img.add_argument("--with-image-gen", action="store_true", help="Opt in to running extras/generate_images.py for scenes with image_prompt/visual")
     g_img.add_argument("--image-engine", choices=["auto", "nano_banana", "gemini", "imagen", "fal", "wikimedia", "procedural"],
-                       help="Image backend for scenes with image_prompt/visual (default: auto)")
+                       help="Opt in & select image backend for image_prompt/visual scenes (implies --with-image-gen)")
     g_img.add_argument("--image-model", default="nano_banana_3",
                        help="Nano Banana model key or ID (nano_banana_3|nano_banana_pro|nano_banana_2|nano_banana_1)")
     g_img.add_argument("--visual-style", help="Visual craft style from presets/visual_styles.json")
     g_img.add_argument("--qa-continuity", action="store_true", help="Run OpenCV/LAB Head-Tail continuity QA")
     g_img.add_argument("--match-tone", type=float, default=0.0, help="Subtle LAB tone match (0.0-1.0) toward Head frame")
-    g_img.add_argument("--no-gen", action="store_true", help="Skip auto-generating image_prompt/visual plates")
+    g_img.add_argument("--no-gen", action="store_true", help="Skip image generation even if --with-image-gen is set")
     g_img.add_argument("--regenerate", action="store_true", help="Force-regenerate image_prompt/visual plates ignoring cache hash")
     g_img.add_argument("--debug-overlay", action="store_true", help="Draw STYLE | PERSPECTIVE | ROLE debug tag on procedural images")
     g_img.add_argument("--require-api-images", action="store_true", help="Fail (exit 4) instead of falling back to procedural plates when no API key is set")
     g_img.add_argument("--no-placeholders", action="store_true", help="Fail (exit 3) if a media-backed scene omits image/clip/image_prompt ('ASSET SLOT')")
     g_img.add_argument("--strict", action="store_true", help="Enable all strict gates (--strict-narration, --no-placeholders, --require-api-images)")
     g_img.add_argument("--color-grade", default=None,
-                       help="Filmic color-science profile (auto|editorial_noir|warm_documentary|executive_clean|kinetic_pop|golden_cinema|blueprint_lab|none)")
+                       help="Optional Rec.709 LUT grade via extras/color_grade.py (default: none — clean neutral output)")
     args = ap.parse_args()
 
     if args.doctor:
@@ -2831,6 +2873,7 @@ def main() -> int:
         print(f"  Hindi shaping : {'OK (libraqm/HarfBuzz)' if info['pil_raqm_hindi_shaping'] else 'missing libraqm (glyphs load, conjuncts may mis-order)'}")
         print(f"  Offline TTS   : {info['offline_tts'] or 'unavailable'}")
         print(f"  API keys set  : {info['api_keys_configured']}")
+        print(f"  Optional extra: {info['extras_available']}")
         return 0 if info["ready"] else 1
 
     if args.init:
@@ -2923,23 +2966,11 @@ def main() -> int:
         fps_v = int(round(float(sb.get("fps") or p_obj.get("fps", 30))))
         total_w = sum(len((s.get("narration") or "").split()) for s in sb["scenes"] if isinstance(s, dict))
         est_s = total_w / 2.5 if total_w else len(sb["scenes"]) * 3.5
-        g_name, _ = cg.resolve_grade_profile(args.color_grade or sb.get("color_grade") or "auto", preset_name=p_name)
-        print(f"VALID: {sb_path} ({len(sb['scenes'])} scenes, {total_w} words, ~{est_s:.1f}s est.)")
-        print(f"Plan:  preset={p_name} | platform={pl_name} | aspect={asp} @ {fps_v}fps | grade={g_name} | tts={tts_engine}")
-        if warns:
-            print(f"Notes: {len(warns)} warning(s) above.")
-        return 0
-
-    if args.validate_only:
-        p_name = args.preset or sb.get("preset") or "high_impact"
-        p_obj = load_preset(p_name) or {}
-        pl_name = args.platform or sb.get("platform") or "youtube"
-        pl_asp = PLATFORM_EXPORTS.get(pl_name, PLATFORM_EXPORTS["youtube"]).get("aspect", "16:9")
-        asp = resolve_aspect(sb["aspect"]) if "aspect" in sb else resolve_aspect(pl_asp if args.platform else p_obj.get("aspect", pl_asp))
-        fps_v = int(round(float(sb.get("fps") or p_obj.get("fps", 30))))
-        total_w = sum(len((s.get("narration") or "").split()) for s in sb["scenes"] if isinstance(s, dict))
-        est_s = total_w / 2.5 if total_w else len(sb["scenes"]) * 3.5
-        g_name, _ = cg.resolve_grade_profile(args.color_grade or sb.get("color_grade") or "auto", preset_name=p_name)
+        g_raw = args.color_grade or sb.get("color_grade") or "none"
+        if str(g_raw).lower() not in ("", "none") and _extra_exists("color_grade"):
+            g_name, _ = _load_extra("color_grade").resolve_grade_profile(g_raw, preset_name=p_name)
+        else:
+            g_name = "none"
         print(f"VALID: {sb_path} ({len(sb['scenes'])} scenes, {total_w} words, ~{est_s:.1f}s est.)")
         print(f"Plan:  preset={p_name} | platform={pl_name} | aspect={asp} @ {fps_v}fps | grade={g_name} | tts={tts_engine}")
         if warns:
@@ -2978,25 +3009,46 @@ def main() -> int:
     show_captions = bool(sb.get("captions", True))
     accent = sb.get("accent") or preset.get("accent", "green")
     global ACTIVE_FONT_PAIR, ACTIVE_FONT_SPEC
-    ACTIVE_FONT_SPEC = fp_mod.resolve_font_pair(
-        sb.get("font_pair"),
-        preset_default=preset.get("font_pair", "swiss"),
-        role_overrides=sb.get("fonts"),
+    req_fp = sb.get("font_pair")
+    req_overrides = sb.get("fonts") if isinstance(sb.get("fonts"), dict) else None
+    builtin_fp = (
+        str(req_fp or preset.get("font_pair", "swiss")).lower()
+        if not isinstance(req_fp, dict)
+        else ""
     )
-    ACTIVE_FONT_PAIR = ACTIVE_FONT_SPEC.get("name", "swiss")
-    get_font.cache_clear()
-    print(f"Fonts: {ACTIVE_FONT_PAIR} [{ACTIVE_FONT_SPEC.get('_origin', 'builtin')}] "
-          f"technique={ACTIVE_FONT_SPEC.get('technique', 'editorial_authority')}", flush=True)
-    for fw in (ACTIVE_FONT_SPEC.get("warnings") or []):
-        print(f"  [font] {fw}", file=sys.stderr)
+    if req_overrides is None and builtin_fp in FONT_PAIRINGS:
+        ACTIVE_FONT_PAIR = builtin_fp
+        ACTIVE_FONT_SPEC = {}
+        get_font.cache_clear()
+        print(f"Fonts: {ACTIVE_FONT_PAIR} [builtin]", flush=True)
+    else:
+        fp_mod = _load_extra("font_pairing")
+        ACTIVE_FONT_SPEC = fp_mod.resolve_font_pair(
+            req_fp,
+            preset_default=preset.get("font_pair", "swiss"),
+            role_overrides=req_overrides,
+        )
+        ACTIVE_FONT_PAIR = ACTIVE_FONT_SPEC.get("name", "swiss")
+        get_font.cache_clear()
+        print(f"Fonts: {ACTIVE_FONT_PAIR} [{ACTIVE_FONT_SPEC.get('_origin', 'builtin')}] "
+              f"technique={ACTIVE_FONT_SPEC.get('technique', 'editorial_authority')}", flush=True)
+        for fw in (ACTIVE_FONT_SPEC.get("warnings") or []):
+            print(f"  [font] {fw}", file=sys.stderr)
     enable_bed = bool(sb.get("music", True)) and not args.no_sfx
 
     work_dir = out_path.parent / ".render_cache"
     work_dir.mkdir(parents=True, exist_ok=True)
     scenes = sb["scenes"]
 
-    # Auto-generate scenes declaring image_prompt / visual specs with Head-Tail continuity
-    if not args.no_gen and any(sc.get("image_prompt") or isinstance(sc.get("visual"), dict) for sc in scenes):
+    # Optional image generation — NEVER runs silently; requires explicit --with-image-gen or --image-engine
+    has_img_prompts = any(sc.get("image_prompt") or isinstance(sc.get("visual"), dict) for sc in scenes)
+    want_img_gen = bool(args.with_image_gen or args.image_engine) and not args.no_gen
+    if has_img_prompts and not want_img_gen:
+        print("  [warn] Storyboard contains 'image_prompt'/'visual' scenes, but optional image generation is off by default. "
+              "Run 'python extras/generate_images.py --storyboard <path>' manually, or pass --with-image-gen.",
+              file=sys.stderr, flush=True)
+    elif has_img_prompts and want_img_gen:
+        gimg = _load_extra("generate_images")
         img_eng = args.image_engine or sb.get("image_engine") or "auto"
         img_model = args.image_model if args.image_model != "nano_banana_3" else sb.get("image_model", "nano_banana_3")
         img_style = args.visual_style or sb.get("visual_style")
@@ -3064,8 +3116,12 @@ def main() -> int:
             return 2
     narration_lang = str(args.narration_lang or sb.get("narration_lang") or "en").lower()
     subtitle_lang = str(args.subtitle_lang or sb.get("subtitle_lang") or "en").lower()
-    active_grade = args.color_grade or sb.get("color_grade") or "auto"
-    g_name, _ = cg.resolve_grade_profile(active_grade, preset_name=preset_name)
+    active_grade = args.color_grade or sb.get("color_grade") or "none"
+    if str(active_grade).lower() not in ("", "none"):
+        cg = _load_extra("color_grade")
+        g_name, _ = cg.resolve_grade_profile(active_grade, preset_name=preset_name)
+    else:
+        g_name = "none"
     print(f"Vibe: {vibe} | Grade: {g_name} | Narr: {narration_lang} | Subs: {subtitle_lang} | Music: {music_track.name if music_track else 'procedural'} | TTS: {tts_engine}", flush=True)
     print(f"Synthesizing narration for {len(scenes)} scenes...", flush=True)
     tts_recs = synthesize_scene_audio(scenes, work_dir, voice, rate, use_tts=(tts_engine != "none"),

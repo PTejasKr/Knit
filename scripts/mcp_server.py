@@ -26,12 +26,18 @@ from pathlib import Path
 from typing import Any
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+EXTRAS_DIR = SCRIPT_DIR.parent / "extras"
 sys.path.insert(0, str(SCRIPT_DIR))
 
-import color_grade as cg
-import font_pairing as fp_mod
-import generate_images as gi
 import render_video as rv
+
+
+def _has_extra(name: str) -> bool:
+    return (EXTRAS_DIR / f"{name}.py").is_file()
+
+
+def _load_extra(name: str):
+    return rv._load_extra(name)
 
 PROTOCOL_VERSION = "2024-11-05"
 SERVER_INFO = {"name": "knit", "version": "1.0.0"}
@@ -153,6 +159,7 @@ TOOLS: list[dict[str, Any]] = [
                 "narration_lang": {"type": "string"},
                 "subtitle_lang": {"type": "string", "enum": ["en", "match"]},
                 "image_engine": {"type": "string", "enum": ["auto", "nano_banana", "gemini", "imagen", "fal", "wikimedia", "procedural"]},
+                "with_image_gen": {"type": "boolean", "default": False},
                 "qa_continuity": {"type": "boolean", "default": False},
                 "match_tone": {"type": "number", "default": 0.0},
                 "debug_overlay": {"type": "boolean", "default": False},
@@ -173,6 +180,17 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
 ]
+
+
+def _active_tools() -> list[dict[str, Any]]:
+    """Return core tools always, plus optional extras/ tools only when installed."""
+    extra_req = {
+        "knit_list_styles": ("generate_images", "color_grade", "font_pairing"),
+        "knit_pair_font": ("font_pairing",),
+        "knit_generate_images": ("generate_images",),
+        "knit_grade_image": ("color_grade",),
+    }
+    return [t for t in TOOLS if all(_has_extra(m) for m in extra_req.get(t["name"], ()))]
 
 
 def _resolve_sb(raw: str) -> Path:
@@ -220,6 +238,9 @@ def _validate_storyboard_paths(sb: dict[str, Any], sb_path: Path) -> Path:
 
 def _handle_tool(name: str, args: dict[str, Any]) -> tuple[bool, Any]:
     if name == "knit_list_styles":
+        gi = _load_extra("generate_images")
+        cg = _load_extra("color_grade")
+        fp_mod = _load_extra("font_pairing")
         vis = gi.load_visual_catalog()
         col = cg.load_color_catalog()
         return False, {
@@ -231,6 +252,7 @@ def _handle_tool(name: str, args: dict[str, Any]) -> tuple[bool, Any]:
             "font_pairs": {k: v.get("_origin", "builtin") for k, v in fp_mod.list_all_pairings().items()},
         }
     if name == "knit_pair_font":
+        fp_mod = _load_extra("font_pairing")
         spec = fp_mod.synthesize_font_pair(args["request"], name=args.get("name"), save=bool(args.get("save", False)))
         out = {k: v for k, v in spec.items() if k != "roles"}
         out["verified_loads"] = fp_mod.verify_pair_loads(spec)
@@ -244,6 +266,7 @@ def _handle_tool(name: str, args: dict[str, Any]) -> tuple[bool, Any]:
         errs, warns = rv.validate_storyboard(sb, assets_dir=assets_dir, strict=bool(args.get("strict", True)), base_dir=sb_path.parent)
         return False, {"valid": not errs, "errors": errs, "warnings": warns}
     if name == "knit_generate_images":
+        gi = _load_extra("generate_images")
         sb_path = _resolve_sb(args["storyboard_path"])
         if not sb_path.exists():
             return True, {"error": f"Storyboard not found: {sb_path}"}
@@ -269,6 +292,7 @@ def _handle_tool(name: str, args: dict[str, Any]) -> tuple[bool, Any]:
             payload["warning"] = fal_warn
         return False, payload
     if name == "knit_grade_image":
+        cg = _load_extra("color_grade")
         in_p = _safe_path(args["input_path"], "input_path")
         out_p = _safe_path(args["output_path"], "output_path")
         dst = cg.grade_image_file(in_p, out_p, profile=args.get("profile", "editorial_noir"), strength=float(args.get("strength", 1.0)))
@@ -306,6 +330,7 @@ def _handle_tool(name: str, args: dict[str, Any]) -> tuple[bool, Any]:
             ("--allow-placeholders", "allow_placeholders"), ("--lenient", "lenient"),
             ("--validate-only", "validate_only"), ("--hw", "hw"),
             ("--no-tts", "no_tts"), ("--no-sfx", "no_sfx"),
+            ("--with-image-gen", "with_image_gen"),
         ]:
             if args.get(key):
                 cmd.append(flag)
@@ -342,7 +367,7 @@ def handle_message(msg: dict[str, Any]) -> dict[str, Any] | None:
     if method == "ping":
         return {"jsonrpc": "2.0", "id": mid, "result": {}}
     if method == "tools/list":
-        return {"jsonrpc": "2.0", "id": mid, "result": {"tools": TOOLS}}
+        return {"jsonrpc": "2.0", "id": mid, "result": {"tools": _active_tools()}}
     if method == "tools/call":
         tname = str(params.get("name") or "")
         targs = params.get("arguments") or {}

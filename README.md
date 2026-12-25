@@ -30,11 +30,13 @@ Requires **Python 3.10+** and **`ffmpeg` / `ffprobe`** on `PATH`.
 git clone https://github.com/PTejasKr/Knit.git
 cd Knit
 
-# Windows (installs to ~/.claude, ~/.gemini/config, ~/.hermes, ~/.codex, ~/.agents + checks deps)
+# Windows (lean core -> ~/.claude, ~/.gemini/config, ~/.hermes, ~/.codex, ~/.agents)
 powershell -ExecutionPolicy Bypass -File install.ps1 -InstallDeps
+# Add -WithExtras to also install optional extras/ (AI image gen, OS font learner, LUT grading, Wikimedia)
 
 # macOS / Linux
 chmod +x install.sh && ./install.sh --install-deps
+# Add --with-extras to also install optional extras/
 
 # Optional extras:
 # pip install playwright     # live browser MP4 recording & 3D orbit capture
@@ -62,12 +64,12 @@ python scripts/render_video.py my_demo --validate-only
 python scripts/render_video.py my_demo --preview
 python scripts/render_video.py examples/sample_storyboard.json out_demo.mp4
 
-# Inspect built-in & custom font pairs / classify any unlisted font
-python scripts/font_pairing.py --list
-python scripts/font_pairing.py --pair "Georgia+Calibri" --name "corp_editorial" --save --verify
+# Inspect built-in & custom font pairs / classify any unlisted font (optional extra)
+python extras/font_pairing.py --list
+python extras/font_pairing.py --pair "Georgia+Calibri" --name "corp_editorial" --save --verify
 
-# Inspect visual styles, perspectives (1/2/3-pt, isometric), lighting rigs & Nano Banana models
-python scripts/generate_images.py --list-styles
+# Inspect visual styles, perspectives (1/2/3-pt, isometric), lighting rigs & Nano Banana models (optional extra)
+python extras/generate_images.py --list-styles
 ```
 
 ## Workflow
@@ -76,8 +78,8 @@ python scripts/generate_images.py --list-styles
 # 1a. Extract images & keyframes from a project folder
 python "<SKILL_DIR>/scripts/extract_assets.py" ./my_project ./my_demo --extract-frames
 
-# 1b. OR generate craft-disciplined visual plates with Head-Tail continuity + OpenCV/LAB QA
-python "<SKILL_DIR>/scripts/generate_images.py" --storyboard ./my_demo/storyboard.json --qa-continuity --match-tone 0.30
+# 1b. OR (optional extra) generate visual plates manually with Head-Tail continuity + OpenCV/LAB QA
+python extras/generate_images.py --storyboard ./my_demo/storyboard.json --qa-continuity --match-tone 0.30
 
 # 1c. OR capture live UI screenshots + walkthrough MP4 (reuses installed Chrome/Edge)
 python "<SKILL_DIR>/scripts/capture_ui.py" http://localhost:3000 ./my_demo --record
@@ -94,8 +96,8 @@ python "<SKILL_DIR>/scripts/render_video.py" ./my_demo
 - **Workflow & Preflight:** `--doctor` *(env & API-key check)*, `--init <dir>` *(scaffold `assets/` + starter `storyboard.json`)*, `--validate-only` / `--dry-run` *(preflight + runtime estimate, zero render)*
 - **Style & Format:** `--preset minimal|funky|high_impact|business`, `--platform youtube|reel|tiktok|x|web` *(sets default aspect: `reel`/`tiktok`→`9:16`, others→`16:9`; warns if storyboard overrides it)*, `--color-grade auto|editorial_noir|warm_documentary|executive_clean|kinetic_pop|golden_cinema|blueprint_lab|none`, `--preview`, `--safe-zones`, `--hw` *(probes encoder with a test frame and falls back to `libx264` with warning if unavailable)*
 - **Image / Graphic Failsafes:** `--debug-overlay` *(off by default — procedural images are clean)*, `--require-api-images` *(exit code 4 instead of procedural fallback when no API key is set)*, `--strict-narration` *(exit code 2 if any scene lacks narration while TTS is enabled)*
+- **Optional Extras (`extras/` — manually initiated, never auto-run):** Pass `--with-image-gen` (or `--image-engine <backend>`) to opt in to `extras/generate_images.py`; pass `--color-grade <profile>` to opt in to `extras/color_grade.py` (default is `none` — clean neutral Rec.709). See [`extras/README.md`](extras/README.md).
 - **Subtitles & Language:** `--narration-lang en|hi|hinglish|es|fr|...`, `--subtitle-lang en|match` *(default `en` — captions & `.srt` stay in **English** even when TTS speaks Hindi, Hinglish, or other languages via per-scene `"subtitle_en"`)*
-- **Image / Graphic Generation:** `--image-engine auto|nano_banana|imagen|fal|wikimedia|procedural`, `--image-model nano_banana_3|nano_banana_pro|nano_banana_2|nano_banana_1`, `--visual-style <style>`, `--qa-continuity`, `--match-tone <0.0-1.0>`, `--no-gen`
 - **Audio & Safety:** `--tts-engine auto|edge|offline|none` (**fails loudly with exit code 2** if all TTS fails), `--allow-silent-tts`, `--allow-placeholders` (missing media fails with exit code 3 by default), `--lenient`, `--no-tts`, `--no-sfx`
 
 ---

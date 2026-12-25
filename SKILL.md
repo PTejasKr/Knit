@@ -38,14 +38,19 @@ If the user pastes a 2–3 page brief, **compress it** to a 5–8 beat outline (
 
 ## Workflow (3 commands)
 
-1. **Gather assets, capture live UI, fetch CC web images, or grab 3D renders** into `<video_dir>/assets/`:
+1. **Gather assets, capture live UI, or grab 3D renders** into `<video_dir>/assets/`:
    ```bash
    python "<SKILL_DIR>/scripts/extract_assets.py" "<project_dir>" "<video_dir>" --extract-frames
-   python "<SKILL_DIR>/scripts/generate_images.py" --storyboard "<video_dir>/storyboard.json" --qa-continuity --match-tone 0.30
-   python "<SKILL_DIR>/scripts/fetch_images.py" "<search query>" "<video_dir>" --count 3
    python "<SKILL_DIR>/scripts/capture_ui.py" "http://localhost:3000" "<video_dir>" --discover
    python "<SKILL_DIR>/scripts/capture_ui.py" "http://localhost:3000" "<video_dir>" --record
    python "<SKILL_DIR>/scripts/capture_ui.py" "http://localhost:3000/3d" "<video_dir>" --orbit --record
+   ```
+   Optional manual extras (never auto-run; see `extras/README.md`, install with `-WithExtras` / `--with-extras`):
+   ```bash
+   python "<SKILL_DIR>/extras/generate_images.py" --storyboard "<video_dir>/storyboard.json" --qa-continuity
+   python "<SKILL_DIR>/extras/fetch_images.py" "<search query>" "<video_dir>" --count 3
+   python "<SKILL_DIR>/extras/font_pairing.py" --pair "Georgia+Calibri" --save --verify
+   python "<SKILL_DIR>/extras/color_grade.py" --input in.png --output out.png --profile editorial_noir
    ```
    Or use an active Browser MCP (`playwright` / `chrome-devtools` / `puppeteer`) to save PNGs into `assets/`. See `references/capture_guide.md`.
 
@@ -57,7 +62,7 @@ If the user pastes a 2–3 page brief, **compress it** to a 5–8 beat outline (
    ```bash
    python "<SKILL_DIR>/scripts/render_video.py" "<video_dir>" --preset high_impact --platform youtube
    ```
-   Flags: `--preset minimal|funky|high_impact|business`, `--platform youtube|reel|tiktok|x|web` (`reel`/`tiktok` default to `9:16`; warns if storyboard `aspect` disagrees), `--color-grade auto|editorial_noir|warm_documentary|executive_clean|kinetic_pop|golden_cinema|blueprint_lab|none`, `--narration-lang en|hi|hinglish|...`, `--subtitle-lang en|match` (default `en` — English subtitles even for non-English narration!), `--image-engine auto|nano_banana|imagen|fal|wikimedia|procedural`, `--image-model nano_banana_3|nano_banana_pro|nano_banana_2|nano_banana_1`, `--visual-style <style>`, `--qa-continuity`, `--match-tone <0.0-1.0>`, `--debug-overlay` (off by default), `--require-api-images` (exit 4 without API key), `--no-gen`, `--strict-narration` (exit 2 on empty narration), `--tts-engine auto|edge|offline|none` (auto falls back to local OS speech; **fails loudly by default with exit code 2** naming the failing engine), `--allow-silent-tts`, `--allow-placeholders` (missing images fail exit code 3 by default), `--lenient`, `--hw` (probes GPU encoder and falls back to `libx264`), `--preview`, `--safe-zones`, `--no-tts`, `--no-sfx`.
+   Flags: `--preset minimal|funky|high_impact|business`, `--platform youtube|reel|tiktok|x|web` (`reel`/`tiktok` default to `9:16`; warns if storyboard `aspect` disagrees), `--narration-lang en|hi|hinglish|...`, `--subtitle-lang en|match` (default `en` — English subtitles even for non-English narration!), `--strict-narration` (exit 2 on empty narration), `--tts-engine auto|edge|offline|none` (auto falls back to local OS speech; **fails loudly by default with exit code 2** naming the failing engine), `--allow-silent-tts`, `--allow-placeholders` (missing images fail exit code 3 by default), `--lenient`, `--hw` (probes GPU encoder and falls back to `libx264`), `--preview`, `--safe-zones`, `--no-tts`, `--no-sfx`, `--validate-only`, `--doctor`, `--init <dir>`. Optional extras opt-in (never auto-run): `--with-image-gen`, `--image-engine <backend>`, `--color-grade <profile>` (default `none`).
 
 ## Compact `storyboard.json` Schema
 

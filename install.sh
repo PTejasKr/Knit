@@ -3,13 +3,17 @@
 # Preserves user-learned custom_pairings in modules/fonts.json across upgrades and checks runtime deps.
 #
 # Usage:
-#   chmod +x install.sh && ./install.sh [--install-deps]
+#   chmod +x install.sh && ./install.sh [--install-deps] [--with-extras]
 set -euo pipefail
 
 INSTALL_DEPS=0
-if [ "${1:-}" = "--install-deps" ]; then
-  INSTALL_DEPS=1
-fi
+WITH_EXTRAS=0
+for ARG in "$@"; do
+  case "$ARG" in
+    --install-deps) INSTALL_DEPS=1 ;;
+    --with-extras) WITH_EXTRAS=1 ;;
+  esac
+done
 
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PY_BIN="$(command -v python3 || command -v python || true)"
@@ -29,7 +33,11 @@ do
   fi
   rm -rf "$DEST"
   mkdir -p "$DEST"
-  for ITEM in SKILL.md scripts references examples fonts presets modules; do
+  ITEMS=(SKILL.md scripts references examples fonts presets modules)
+  if [ "$WITH_EXTRAS" -eq 1 ]; then
+    ITEMS+=(extras)
+  fi
+  for ITEM in "${ITEMS[@]}"; do
     if [ -e "$SRC/$ITEM" ]; then
       cp -r "$SRC/$ITEM" "$DEST/$ITEM"
     fi
@@ -71,4 +79,8 @@ done
 if [ -n "$PY_BIN" ]; then
   "$PY_BIN" -c "import importlib.util; req=['cv2','PIL','numpy','edge_tts']; opt=['playwright','google.genai']; print('  core pkgs  :', {k: bool(importlib.util.find_spec(k)) for k in req}); print('  opt pkgs   :', {k: bool(importlib.util.find_spec(k)) for k in opt})"
 fi
-echo "Done. Optional MCP config: see mcp.json.example"
+if [ "$WITH_EXTRAS" -eq 1 ]; then
+  echo "Done (with extras/). Optional MCP config: see mcp.json.example"
+else
+  echo "Done (lean core; pass --with-extras for optional AI/font/grade modules). Optional MCP config: see mcp.json.example"
+fi

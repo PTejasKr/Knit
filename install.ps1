@@ -3,9 +3,10 @@
 #
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File install.ps1
-#   powershell -ExecutionPolicy Bypass -File install.ps1 -InstallDeps
+#   powershell -ExecutionPolicy Bypass -File install.ps1 -InstallDeps -WithExtras
 param(
-  [switch]$InstallDeps
+  [switch]$InstallDeps,
+  [switch]$WithExtras
 )
 $ErrorActionPreference = "Stop"
 $src = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -50,7 +51,9 @@ foreach ($dest in $targets) {
   }
   if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
   New-Item -ItemType Directory -Force -Path $dest | Out-Null
-  foreach ($item in @("SKILL.md", "scripts", "references", "examples", "fonts", "presets", "modules")) {
+  $items = @("SKILL.md", "scripts", "references", "examples", "fonts", "presets", "modules")
+  if ($WithExtras) { $items += "extras" }
+  foreach ($item in $items) {
     $p = Join-Path $src $item
     if (Test-Path $p) {
       if ((Get-Item $p).PSIsContainer) {
@@ -78,4 +81,4 @@ foreach ($tool in @("python", "ffmpeg", "ffprobe")) {
   Write-Host ("  {0,-10} : {1}" -f $tool, ($(if ($ok) { "OK" } else { "MISSING (install & add to PATH)" })))
 }
 python -c "import importlib.util; req=['cv2','PIL','numpy','edge_tts']; opt=['playwright','google.genai']; print('  core pkgs  :', {k: bool(importlib.util.find_spec(k)) for k in req}); print('  opt pkgs   :', {k: bool(importlib.util.find_spec(k)) for k in opt})"
-Write-Host "`nDone. Optional MCP config: see mcp.json.example"
+Write-Host "`nDone. Lean core installed ($(if ($WithExtras) { 'with extras/' } else { 'pass -WithExtras for optional AI/font/grade modules' })). Optional MCP config: see mcp.json.example"

@@ -18,6 +18,7 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "extras"))
 
 import audio_vibe as av
 import render_video as rv
@@ -573,7 +574,7 @@ class TestFontPairingAndImageGen(unittest.TestCase):
                 "scenes": [{"type": "title_echo", "title": "Vert", "image_prompt": "Towering arch"}],
             }), encoding="utf-8")
             r = subprocess.run(
-                [sys.executable, str(ROOT / "scripts" / "generate_images.py"),
+                [sys.executable, str(ROOT / "extras" / "generate_images.py"),
                  "--storyboard", str(sb_p), "--engine", "procedural"],
                 capture_output=True, text=True, timeout=30,
             )
@@ -784,8 +785,55 @@ class TestUsabilityUX(unittest.TestCase):
         t_names = {t["name"] for t in mcp.TOOLS}
         self.assertTrue({"knit_doctor", "knit_init_project", "knit_render_video"}.issubset(t_names))
         rv_tool = next(t for t in mcp.TOOLS if t["name"] == "knit_render_video")
-        for prop in ("validate_only", "hw", "no_tts", "no_sfx", "allow_silent_tts", "allow_placeholders", "lenient"):
+        for prop in ("validate_only", "hw", "no_tts", "no_sfx", "allow_silent_tts", "allow_placeholders", "lenient", "with_image_gen"):
             self.assertIn(prop, rv_tool["inputSchema"]["properties"])
+
+
+class TestLeanCore(unittest.TestCase):
+    def test_core_render_never_imports_extras_or_autoruns_image_gen(self):
+        import subprocess
+        import unittest.mock as mock
+        import mcp_server as mcp
+
+        # 1) Fresh Python process importing render_video + running validate_storyboard + Renderer(default)
+        #    must NOT import any optional extras module!
+        code = (
+            f"import sys; sys.path.insert(0, r'{ROOT / 'scripts'}'); "
+            "import render_video as rv; "
+            "from pathlib import Path; "
+            "errs, _ = rv.validate_storyboard({'font_pair': 'swiss', 'scenes': [{'type': 'stat_slam', 'value': '10x', 'narration': 'Hi.'}]}); "
+            "assert not errs, errs; "
+            "r = rv.Renderer(640, 360, 30, rv.AssetCache(Path('.'))); "
+            "assert r.grader is None; "
+            "loaded = [m for m in ('generate_images', 'font_pairing', 'color_grade', 'fetch_images') if m in sys.modules]; "
+            "assert not loaded, f'Lean core leaked optional imports: {loaded}'; "
+            "print('LEAN_CORE_OK')"
+        )
+        p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30)
+        self.assertEqual(p.returncode, 0, p.stdout + "\n" + p.stderr)
+        self.assertIn("LEAN_CORE_OK", p.stdout)
+
+        # 2) Storyboard with image_prompt must NOT auto-run generate_images without --with-image-gen
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            sb_p = d / "sb.json"
+            sb_p.write_text(json.dumps({
+                "aspect": "16:9",
+                "scenes": [{"type": "title_echo", "title": "Draft", "image_prompt": "Stone arch", "narration": "Test."}],
+            }), encoding="utf-8")
+            r = subprocess.run(
+                [sys.executable, str(ROOT / "scripts" / "render_video.py"), str(sb_p), str(d / "out.mp4"),
+                 "--no-tts", "--no-sfx", "--preview"],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("extras/generate_images.py", r.stderr)
+            self.assertFalse((d / "assets").exists() and any((d / "assets").glob("gen_*.png")))
+
+        # 3) MCP server exposes strictly the 4 core tools when extras/ is absent
+        with mock.patch.object(mcp, "_has_extra", return_value=False):
+            names = {t["name"] for t in mcp._active_tools()}
+            self.assertEqual(names, {"knit_doctor", "knit_init_project", "knit_validate_storyboard", "knit_render_video"})
 
 
 if __name__ == "__main__":
