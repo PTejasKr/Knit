@@ -65,7 +65,7 @@ Distilled from documentary film editing, *Veritasium*, *3Blue1Brown*, and *Fires
 
 ---
 
-## 3. Professional Color Science (`modules/color_science.json`, `scripts/color_grade.py`)
+## 3. Professional Color Science (`modules/color_science.json`, `extras/color_grade.py`)
 
 Unify animated renders, live UI captures, photos, and backdrops into **one graded world** instead of mismatched pasted assets:
 - **Filmic Toe Lift & Highlight Shoulder:** Prevents crushed black shadows and clipped white UI blowouts.

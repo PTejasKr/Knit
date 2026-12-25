@@ -19,4 +19,4 @@ Explicit keys in `storyboard.json` (like `accent`, `aspect`, `font_pair`, `shape
 ## Handling Long (2–3 Page) Prompts With Least Tokens
 1. **Compress, never echo:** Distill the prompt into a 4–8 line scene outline (Hook → Stakes → Flow → Proof → Payoff).
 2. **Optional 1-shot genre check:** If the niche is unfamiliar, run *one* quick web search for top current hooks/pacing in that genre — spend tokens on structure, never boilerplate.
-3. **Optional free web images:** Use `python "<SKILL_DIR>/scripts/fetch_images.py" "<query>" "<video_dir>" --count 3` (Wikimedia Commons CC/PD, saves attribution to `assets/credits.json`).
+3. **Optional free web images:** Use `python "<SKILL_DIR>/extras/fetch_images.py" "<query>" "<video_dir>" --count 3` (Wikimedia Commons CC/PD, saves attribution to `assets/credits.json`).

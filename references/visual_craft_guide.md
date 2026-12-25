@@ -56,7 +56,7 @@ Optional subtle **LAB tone harmonization** (`--match-tone 0.30`) gently aligns t
 
 ---
 
-## 4. Multi-Engine Backends (`scripts/generate_images.py`)
+## 4. Multi-Engine Backends (`extras/generate_images.py`)
 
 | Engine | Model / Source | Key Required | Best Use |
 |---|---|---|---|

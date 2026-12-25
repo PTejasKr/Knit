@@ -1,6 +1,6 @@
 # Knit — Font Pairing & Kinetic Typography Guide
 
-How Knit pairs typefaces, classifies **unlisted user-requested fonts**, synthesizes balanced pairs on the fly, and applies proven video-editing typography rules (`modules/fonts.json` + `scripts/font_pairing.py`).
+How Knit pairs typefaces, classifies **unlisted user-requested fonts**, synthesizes balanced pairs on the fly, and applies proven video-editing typography rules (`modules/fonts.json` + `extras/font_pairing.py`).
 
 ---
 
@@ -69,17 +69,17 @@ Knit automatically scans both `<SKILL_DIR>/fonts/` and installed OS fonts (Windo
 }
 ```
 
-### Standalone CLI (`scripts/font_pairing.py`)
+### Standalone CLI (`extras/font_pairing.py`)
 ```bash
 # List all built-in + learned custom pairs & editing rules
-python "<SKILL_DIR>/scripts/font_pairing.py" --list
+python "<SKILL_DIR>/extras/font_pairing.py" --list
 
 # Classify any unlisted font and see its recommended partner roles & OS path
-python "<SKILL_DIR>/scripts/font_pairing.py" --classify "Georgia"
+python "<SKILL_DIR>/extras/font_pairing.py" --classify "Georgia"
 
 # Synthesize a pair on the fly (and optionally save it into modules/fonts.json!)
-python "<SKILL_DIR>/scripts/font_pairing.py" --pair "Georgia+Calibri" --name "corp_editorial" --save --verify
+python "<SKILL_DIR>/extras/font_pairing.py" --pair "Georgia+Calibri" --name "corp_editorial" --save --verify
 
 # Inspect available bundled + installed system fonts
-python "<SKILL_DIR>/scripts/font_pairing.py" --scan-local
+python "<SKILL_DIR>/extras/font_pairing.py" --scan-local
 ```

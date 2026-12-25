@@ -1911,13 +1911,13 @@ class Renderer:
         f_kick = pick_font_for_text(get_font("mono", int(30 * self.s)), kicker)
 
         nx = int(self.w * (0.38 if not self.is_vertical else 0.5) + (1 - spring_p) * 210 * self.s)
-        draw_text_centered(d, nx, int(self.h * 0.47), val, f_num, fg)
+        draw_text_centered(d, nx, int(self.h * (0.47 if not self.is_vertical else 0.34)), val, f_num, fg)
         if kicker:
             d.text((int(self.w * 0.08), int(self.h * 0.11)), kicker.upper(), font=f_kick, fill=fg)
         if unit:
             up = ease_out_expo(clamp((t - 0.16) / 0.42))
             ux = int(self.w * (0.76 if not self.is_vertical else 0.5))
-            uy = int(self.h * (0.48 if not self.is_vertical else 0.69) + (1.0 - up) * 24 * self.s)
+            uy = int(self.h * (0.48 if not self.is_vertical else 0.47) + (1.0 - up) * 24 * self.s)
             for idx, ln in enumerate(wrap_text(d, unit, f_unit, int(self.w * 0.34))[:3]):
                 draw_text_centered(d, ux, uy + idx * int(76 * self.s), ln, f_unit, fg)
         return self._finish(img, add_vig=False, grain=True)
@@ -2748,7 +2748,8 @@ def run_doctor(probe_hw: bool = True) -> dict[str, Any]:
 
 
 def init_project(target_dir: Path, preset_name: str = "high_impact",
-                 platform_name: str | None = None) -> Path:
+                 platform_name: str | None = None,
+                 aspect: str | None = None) -> Path:
     """Scaffold <target_dir>/assets/ and a minimal, ready-to-render storyboard.json."""
     target_dir = target_dir.resolve()
     (target_dir / "assets").mkdir(parents=True, exist_ok=True)
@@ -2757,10 +2758,10 @@ def init_project(target_dir: Path, preset_name: str = "high_impact",
         raise FileExistsError(f"Refusing to overwrite existing {sb_file}")
     plat_cfg = PLATFORM_EXPORTS.get(platform_name or "youtube", PLATFORM_EXPORTS["youtube"])
     preset = load_preset(preset_name) or {}
-    aspect = resolve_aspect(plat_cfg["aspect"] if platform_name else preset.get("aspect", "16:9"))
+    resolved_aspect = resolve_aspect(aspect or (plat_cfg["aspect"] if platform_name else preset.get("aspect", "16:9")))
     starter = {
         "preset": preset_name,
-        "aspect": aspect,
+        "aspect": resolved_aspect,
         "fps": int(preset.get("fps", 30)),
         "vibe": "auto",
         "captions": True,
@@ -2825,6 +2826,8 @@ def main() -> int:
                        help="Override preset (minimal | funky | high_impact | business)")
     g_fmt.add_argument("--platform", choices=list(PLATFORM_EXPORTS.keys()), default=None,
                        help="Export target preset & default aspect (youtube|x|web=16:9, reel|tiktok=9:16)")
+    g_fmt.add_argument("--aspect", default=None,
+                       help="Aspect ratio for --init / knit.py new (16:9|9:16|4:5|1:1 or alias)")
     g_fmt.add_argument("--hw", action="store_true", help="Probe & auto-use GPU H.264 encoder if working, else libx264")
     g_fmt.add_argument("--safe-zones", action="store_true", help="Draw UI safe-zone guides (preview only!)")
     g_fmt.add_argument("--preview", action="store_true", help="Fast half-res preview")
@@ -2879,7 +2882,8 @@ def main() -> int:
 
     if args.init:
         try:
-            sb_file = init_project(Path(args.init), preset_name=args.preset or "high_impact", platform_name=args.platform)
+            sb_file = init_project(Path(args.init), preset_name=args.preset or "high_impact",
+                                   platform_name=args.platform, aspect=args.aspect)
         except FileExistsError as e:
             print(f"ERROR: {e}", file=sys.stderr)
             return 1
