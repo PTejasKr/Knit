@@ -835,6 +835,21 @@ class TestLeanCore(unittest.TestCase):
             names = {t["name"] for t in mcp._active_tools()}
             self.assertEqual(names, {"knit_doctor", "knit_init_project", "knit_validate_storyboard", "knit_render_video"})
 
+    def test_knit_broad_cli_commands(self):
+        import subprocess
+        cli = [sys.executable, str(ROOT / "scripts" / "knit.py")]
+        for sub, needle in [
+            (["--help"], "voice"),
+            (["voice"], "Offline TTS"),
+            (["extras"], "images"),
+            (["check", str(ROOT / "examples" / "sample_storyboard.json")], "VALID:"),
+        ]:
+            r = subprocess.run([*cli, *sub], capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.returncode, 0, r.stdout + "\n" + r.stderr)
+            self.assertIn(needle, r.stdout)
+        bad = subprocess.run([*cli, "bogus_cmd"], capture_output=True, text=True, timeout=15)
+        self.assertNotEqual(bad.returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

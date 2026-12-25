@@ -36,6 +36,10 @@ Before generating, ask **one concise question** with **Aspect Ratio first and fo
 
 If the user pastes a 2–3 page brief, **compress it** to a 5–8 beat outline (never echo it back), run at most **one** quick web search if the genre isn't obvious, then go straight to `storyboard.json`.
 
+## Broad Commands (`python "<SKILL_DIR>/scripts/knit.py"`)
+
+`doctor` · `new <dir>` · `check <dir>` · `render <dir>` · `assets` · `capture` · `voice [status|analyze]` · `extras [list|images|fonts|grade|fetch]`
+
 ## Workflow (3 commands)
 
 1. **Gather assets, capture live UI, or grab 3D renders** into `<video_dir>/assets/`:

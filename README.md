@@ -50,26 +50,26 @@ For clients that prefer typed MCP tool calls (`knit_doctor`, `knit_init_project`
 
 ## Quick Start
 
+Use one broad entry command (`python scripts/knit.py`) for everything:
+
 ```bash
-# 1. Check your setup (ffmpeg, deps, Hindi raqm shaping, offline TTS, HW encoder, API keys)
-python scripts/render_video.py --doctor
+python scripts/knit.py doctor                            # check setup, Hindi shaping, HW, TTS & extras
+python scripts/knit.py new my_demo --platform youtube    # scaffold assets/ + storyboard.json
+python scripts/knit.py check my_demo                     # fast preflight check (zero render)
+python scripts/knit.py render my_demo --preview          # render half-res preview MP4
+python scripts/knit.py render examples/sample_storyboard.json out_demo.mp4
 
-# 2. Scaffold a starter project (creates assets/ + storyboard.json)
-python scripts/render_video.py --init my_demo --platform youtube --preset high_impact
+python scripts/knit.py voice                             # narration backends & vibe profiles
+python scripts/knit.py voice analyze ref_track.mp3       # match pacing/vibe from a reference track
+python scripts/knit.py capture http://localhost:3000 my_demo --record
+python scripts/knit.py assets ./my_project my_demo --extract-frames
 
-# 3. Validate fast with zero TTS or render time
-python scripts/render_video.py my_demo --validate-only
-
-# 4. Render the starter project (or the bundled sample storyboard)
-python scripts/render_video.py my_demo --preview
-python scripts/render_video.py examples/sample_storyboard.json out_demo.mp4
-
-# Inspect built-in & custom font pairs / classify any unlisted font (optional extra)
-python extras/font_pairing.py --list
-python extras/font_pairing.py --pair "Georgia+Calibri" --name "corp_editorial" --save --verify
-
-# Inspect visual styles, perspectives (1/2/3-pt, isometric), lighting rigs & Nano Banana models (optional extra)
-python extras/generate_images.py --list-styles
+# Optional extras (manual, opt-in only):
+python scripts/knit.py extras                            # list installed optional modules
+python scripts/knit.py extras images --list-styles       # AI / procedural plates & continuity QA
+python scripts/knit.py extras fonts --list               # OS font scanner & dynamic pairing
+python scripts/knit.py extras grade --help               # filmic Rec.709 LUT color grading
+python scripts/knit.py extras fetch "query" my_demo      # Wikimedia Commons CC images
 ```
 
 ## Workflow
