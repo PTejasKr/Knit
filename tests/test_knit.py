@@ -654,6 +654,83 @@ class TestFontPairingAndImageGen(unittest.TestCase):
             ]}])
             self.assertIn("🚀", srt.read_text(encoding="utf-8"))
 
+    def test_fal_error_handling_emoji_english_mcp_img_escape_and_strict_slot(self):
+        import io
+        import os
+        import subprocess
+        import urllib.error
+        import unittest.mock as mock
+        import generate_images as gi
+        import mcp_server as ms
+
+        # 1) Fal network failure produces clean RuntimeError (or exit 4 via CLI), NEVER raw URLError traceback
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.dict(os.environ, {"FAL_KEY": "fake-key", "GEMINI_API_KEY": "", "GOOGLE_API_KEY": ""}, clear=False), \
+                 mock.patch("urllib.request.urlopen", side_effect=urllib.error.URLError("offline")):
+                with self.assertRaises(RuntimeError) as ctx:
+                    gi.generate_image("Mountain", Path(td) / "f.png", engine="fal")
+                self.assertIn("IMAGE_GEN_ERROR", str(ctx.exception))
+                self.assertIn("fal failed", str(ctx.exception))
+                # engine='auto' with allow_procedural_fallback=True falls back cleanly instead of crashing
+                rec = gi.generate_image("Mountain", Path(td) / "fb.png", engine="auto", allow_procedural_fallback=True)
+                self.assertTrue(rec["procedural_fallback"])
+                self.assertIn("fal failed", rec["fallback_reason"])
+
+        # 2) English narration with emoji MUST NOT trigger non-English warning
+        _, warns = rv.validate_storyboard({
+            "scenes": [{"type": "stat_slam", "value": "1", "narration": "Ship it 🚀 today."}]
+        })
+        self.assertFalse(any("non-English" in w for w in warns), warns)
+        self.assertTrue(any("Emoji/Symbol" in w for w in warns), warns)
+
+        # 3) MCP blocks path escape INSIDE storyboard JSON (e.g. image: "../../secret.png") before render
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "proj"
+            (root / "assets").mkdir(parents=True)
+            sb = root / "sb.json"
+            sb.write_text(json.dumps({
+                "scenes": [{"type": "title_echo", "title": "Hi", "image": "../../secret.png", "narration": "Hello."}]
+            }), encoding="utf-8")
+            old_root = ms.ALLOWED_ROOT
+            try:
+                ms.set_allowed_root(root)
+                r1 = ms.handle_message({"jsonrpc": "2.0", "id": 20, "method": "tools/call",
+                                        "params": {"name": "knit_validate_storyboard", "arguments": {"storyboard_path": str(sb)}}})
+                self.assertTrue(r1["result"]["isError"])
+                self.assertIn("Access denied", r1["result"]["content"][0]["text"])
+                r2 = ms.handle_message({"jsonrpc": "2.0", "id": 21, "method": "tools/call",
+                                        "params": {"name": "knit_render_video", "arguments": {"storyboard_path": str(sb)}}})
+                self.assertTrue(r2["result"]["isError"])
+                self.assertIn("Access denied", r2["result"]["content"][0]["text"])
+            finally:
+                ms.set_allowed_root(old_root)
+
+        # 4) Hardware encoder warning strips raw ffmpeg text (prints clean reason, no 'libcuda.so.1')
+        rv._HW_ENCODER_PROBED = False
+        rv._HW_ENCODER_CACHE = None
+        rv._WARNED_HW_ENCODERS.clear()
+        err_buf = io.StringIO()
+        with mock.patch("subprocess.run") as mrun, mock.patch.object(sys, "stderr", err_buf):
+            mrun.side_effect = [
+                mock.Mock(returncode=0, stdout=" V..... h264_nvenc NVIDIA NVENC\n", stderr=""),
+                mock.Mock(returncode=1, stdout="", stderr="Cannot load libcuda.so.1"),
+            ]
+            self.assertIsNone(rv.detect_hw_encoder())
+        self.assertIn("CUDA/NVENC driver unavailable", err_buf.getvalue())
+        self.assertNotIn("libcuda.so.1", err_buf.getvalue())
+
+        # 5) --no-placeholders / --strict reject 'ASSET SLOT' scenes with exit code 3
+        with tempfile.TemporaryDirectory() as td:
+            sb = Path(td) / "slot.json"
+            sb.write_text(json.dumps({"scenes": [{"type": "title_echo", "title": "No img", "narration": "Test."}]}), encoding="utf-8")
+            r = subprocess.run(
+                [sys.executable, str(ROOT / "scripts" / "render_video.py"), str(sb), str(Path(td) / "o.mp4"),
+                 "--no-placeholders", "--no-tts", "--preview"],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(r.returncode, 3, r.stderr)
+            self.assertIn("ASSET SLOT", r.stderr)
+
 
 class TestUsabilityUX(unittest.TestCase):
     def test_doctor_init_validate_only_and_mcp_parity(self):

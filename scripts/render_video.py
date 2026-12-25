@@ -1224,12 +1224,22 @@ def detect_hw_encoder() -> str | None:
                 return enc
             if enc not in _WARNED_HW_ENCODERS:
                 _WARNED_HW_ENCODERS.add(enc)
-                err = (probe.stderr or "").strip().splitlines()
-                print(f"  [warn] Hardware encoder '{enc}' unavailable ({err[-1] if err else 'probe failed'}); falling back cleanly.", file=sys.stderr)
-        except Exception as e:
+                raw_err = (probe.stderr or "").lower()
+                if any(k in raw_err for k in ("libcuda", "nvenc", "cuda", "nvidia")):
+                    reason = "CUDA/NVENC driver unavailable"
+                elif "videotoolbox" in raw_err:
+                    reason = "VideoToolbox unavailable"
+                elif "qsv" in raw_err or "mfx" in raw_err:
+                    reason = "Intel QuickSync unavailable"
+                elif "amf" in raw_err:
+                    reason = "AMD AMF unavailable"
+                else:
+                    reason = "encoder probe failed"
+                print(f"  [warn] Hardware encoder '{enc}' unavailable ({reason}); falling back cleanly.", file=sys.stderr)
+        except Exception:
             if enc not in _WARNED_HW_ENCODERS:
                 _WARNED_HW_ENCODERS.add(enc)
-                print(f"  [warn] Hardware encoder '{enc}' probe error ({e}); falling back cleanly.", file=sys.stderr)
+                print(f"  [warn] Hardware encoder '{enc}' unavailable (probe timed out or errored); falling back cleanly.", file=sys.stderr)
     _HW_ENCODER_CACHE = None
     return None
 
@@ -2598,9 +2608,11 @@ def validate_storyboard(sb: Any, assets_dir: Path | None = None,
                 f"Scene {i}: long narration ({wc} words, ~{wc / 2.5:.0f}s). Consider splitting or trimming."
             )
         # English-only subtitle default warning when non-English narration lacks subtitle_en
+        # (Emoji/Symbol characters in English text must NOT trigger a non-English warning!)
         sub_lang = str(sb.get("subtitle_lang", "en")).lower()
         if sub_lang == "en" and narr_str and not (sc.get("subtitle_en") or sc.get("caption_text")):
-            if has_devanagari(narr_str) or has_unsupported_script(narr_str):
+            narr_script = has_unsupported_script(narr_str)
+            if has_devanagari(narr_str) or (narr_script is not None and narr_script != "Emoji/Symbol"):
                 warns.append(f"Scene {i}: non-English narration without 'subtitle_en' — add 'subtitle_en' to keep subtitles in English by default.")
         # Hook psychology warning on Beat 1 (avoid slow generic intros!)
         if i == 1 and narr_str:
@@ -2628,7 +2640,7 @@ def validate_storyboard(sb: Any, assets_dir: Path | None = None,
         if st_name in ("title_echo", "halftone_dossier", "article_highlight", "marquee_focus", "media_showcase") and not media_refs and not has_gen_spec:
             warns.append(
                 f"Scene {i} ({st_name}): no 'image', 'clip', or 'image_prompt' set "
-                "(will render an 'ASSET SLOT' placeholder graphic unless intended)."
+                "(will render an 'ASSET SLOT' placeholder graphic; pass --no-placeholders or --strict to reject)."
             )
         if assets_dir is not None and not has_gen_spec:
             for ref in media_refs:
@@ -2801,6 +2813,8 @@ def main() -> int:
     g_img.add_argument("--regenerate", action="store_true", help="Force-regenerate image_prompt/visual plates ignoring cache hash")
     g_img.add_argument("--debug-overlay", action="store_true", help="Draw STYLE | PERSPECTIVE | ROLE debug tag on procedural images")
     g_img.add_argument("--require-api-images", action="store_true", help="Fail (exit 4) instead of falling back to procedural plates when no API key is set")
+    g_img.add_argument("--no-placeholders", action="store_true", help="Fail (exit 3) if a media-backed scene omits image/clip/image_prompt ('ASSET SLOT')")
+    g_img.add_argument("--strict", action="store_true", help="Enable all strict gates (--strict-narration, --no-placeholders, --require-api-images)")
     g_img.add_argument("--color-grade", default=None,
                        help="Filmic color-science profile (auto|editorial_noir|warm_documentary|executive_clean|kinetic_pop|golden_cinema|blueprint_lab|none)")
     args = ap.parse_args()
@@ -2873,6 +2887,18 @@ def main() -> int:
         sb, assets_dir=assets_dir, strict=not args.lenient,
         check_narration=(tts_engine != "none"), base_dir=base_dir,
     )
+    if args.strict:
+        args.strict_narration = True
+        args.no_placeholders = True
+        args.require_api_images = True
+    if args.no_placeholders:
+        kept_w = []
+        for wn in warns:
+            if "'ASSET SLOT'" in wn:
+                errors.append(wn)
+            else:
+                kept_w.append(wn)
+        warns = kept_w
     if args.allow_placeholders:
         kept = []
         for er in errors:
@@ -2886,7 +2912,23 @@ def main() -> int:
     if errors:
         for er in errors:
             print(f"ERROR: {er}", file=sys.stderr, flush=True)
-        return 3 if any("missing/invalid media file" in e or "Missing " in e for e in errors) else 1
+        return 3 if any("missing/invalid media file" in e or "Missing " in e or "'ASSET SLOT'" in e for e in errors) else 1
+
+    if args.validate_only:
+        p_name = args.preset or sb.get("preset") or "high_impact"
+        p_obj = load_preset(p_name) or {}
+        pl_name = args.platform or sb.get("platform") or "youtube"
+        pl_asp = PLATFORM_EXPORTS.get(pl_name, PLATFORM_EXPORTS["youtube"]).get("aspect", "16:9")
+        asp = resolve_aspect(sb["aspect"]) if "aspect" in sb else resolve_aspect(pl_asp if args.platform else p_obj.get("aspect", pl_asp))
+        fps_v = int(round(float(sb.get("fps") or p_obj.get("fps", 30))))
+        total_w = sum(len((s.get("narration") or "").split()) for s in sb["scenes"] if isinstance(s, dict))
+        est_s = total_w / 2.5 if total_w else len(sb["scenes"]) * 3.5
+        g_name, _ = cg.resolve_grade_profile(args.color_grade or sb.get("color_grade") or "auto", preset_name=p_name)
+        print(f"VALID: {sb_path} ({len(sb['scenes'])} scenes, {total_w} words, ~{est_s:.1f}s est.)")
+        print(f"Plan:  preset={p_name} | platform={pl_name} | aspect={asp} @ {fps_v}fps | grade={g_name} | tts={tts_engine}")
+        if warns:
+            print(f"Notes: {len(warns)} warning(s) above.")
+        return 0
 
     if args.validate_only:
         p_name = args.preset or sb.get("preset") or "high_impact"

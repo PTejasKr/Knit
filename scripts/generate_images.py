@@ -825,17 +825,20 @@ def _generate_fal(spec: dict[str, Any], prompt: str, out_path: Path, model_id: s
         headers={"Authorization": f"Key {key}", "Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=90) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-    img_list = data.get("images") or []
-    if not img_list or not img_list[0].get("url"):
-        raise RuntimeError(f"Fal response missing image URL: {list(data.keys())}")
-    img_url = str(img_list[0]["url"])
-    if not img_url.startswith(("https://", "http://")):
-        raise RuntimeError(f"Unsafe Fal image URL scheme: {img_url[:40]}")
-    with urllib.request.urlopen(img_url, timeout=60) as ir:
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_bytes(ir.read())
+    try:
+        with urllib.request.urlopen(req, timeout=90) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        img_list = data.get("images") or []
+        if not img_list or not img_list[0].get("url"):
+            raise RuntimeError(f"Fal response missing image URL: {list(data.keys())}")
+        img_url = str(img_list[0]["url"])
+        if not img_url.startswith(("https://", "http://")):
+            raise RuntimeError(f"Unsafe Fal image URL scheme: {img_url[:40]}")
+        with urllib.request.urlopen(img_url, timeout=60) as ir:
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_bytes(ir.read())
+    except Exception as e:
+        raise RuntimeError(f"Fal ({model_id}) request failed: {e}") from e
     return out_path, model_id
 
 
@@ -887,24 +890,41 @@ def generate_image(
             raise RuntimeError(msg.replace("IMAGE_GEN_WARNING", "IMAGE_GEN_ERROR"))
         print(f"  [warn] {msg}", file=sys.stderr, flush=True)
 
-    used_model, cached = eng, False
+    used_model, cached, fallback_reason = eng, False, None
     if cache_hit:
         cached = True
-    elif eng == "nano_banana":
-        _, used_model = _generate_nano_banana(spec, spec["prompt"], out, model_key=model, head_ref=head_p, tail_ref=tail_p, transparent=transparent)
-    elif eng == "imagen":
-        _, used_model = _generate_imagen(spec, spec["prompt"], out)
-    elif eng == "fal":
-        _, used_model = _generate_fal(spec, spec["prompt"], out)
-    elif eng == "wikimedia":
-        import fetch_images as fi
-        base = out.parent.parent if out.parent.name == "assets" else out.parent
-        saved = fi.fetch(prompt, base, count=1)
-        if not saved:
-            raise RuntimeError(f"Wikimedia found no images for: {prompt}")
-        out.parent.mkdir(parents=True, exist_ok=True)
-        Image.open(base / "assets" / saved[0]["file"]).save(out)
-        used_model = "wikimedia-commons"
+    elif eng in ("nano_banana", "imagen", "fal", "wikimedia"):
+        try:
+            if eng == "nano_banana":
+                _, used_model = _generate_nano_banana(spec, spec["prompt"], out, model_key=model, head_ref=head_p, tail_ref=tail_p, transparent=transparent)
+            elif eng == "imagen":
+                _, used_model = _generate_imagen(spec, spec["prompt"], out)
+            elif eng == "fal":
+                _, used_model = _generate_fal(spec, spec["prompt"], out)
+            else:
+                import fetch_images as fi
+                base = out.parent.parent if out.parent.name == "assets" else out.parent
+                saved = fi.fetch(prompt, base, count=1)
+                if not saved:
+                    raise RuntimeError(f"Wikimedia found no images for: {prompt}")
+                out.parent.mkdir(parents=True, exist_ok=True)
+                Image.open(base / "assets" / saved[0]["file"]).save(out)
+                used_model = "wikimedia-commons"
+        except Exception as exc:
+            err_msg = str(exc).strip()[:200]
+            if req_eng == "auto" and allow_procedural_fallback:
+                fallback_reason = f"{eng} failed ({err_msg})"
+                fallback_from_auto = True
+                print(
+                    f"  [warn] IMAGE_GEN_WARNING: {fallback_reason}; falling back to offline 'procedural' plate "
+                    f"for {out.name} (does NOT depict your prompt). Pass --require-api-images to fail fast (exit 4).",
+                    file=sys.stderr, flush=True,
+                )
+                w, h = aspect_to_size(aspect, 1280)
+                _render_procedural(spec, prompt, out, width=w, height=h, chain_seed=chain_seed, shot_index=shot_index, debug_overlay=debug_overlay)
+                used_model = "procedural-atelier-v1"
+            else:
+                raise RuntimeError(f"IMAGE_GEN_ERROR: {eng} failed ({err_msg}). Pass --engine procedural for abstract offline plates.") from exc
     else:
         w, h = aspect_to_size(aspect, 1280)
         _render_procedural(spec, prompt, out, width=w, height=h, chain_seed=chain_seed, shot_index=shot_index, debug_overlay=debug_overlay)
@@ -924,6 +944,7 @@ def generate_image(
         "lighting": spec["lighting"], "key_vector": spec["key_vector"], "role": role, "delta_mode": spec["delta_mode"],
         "head_ref": head_p.name if head_p else None, "tail_ref": tail_p.name if tail_p else None, "qa": qa,
         "procedural_fallback": bool(fallback_from_auto),
+        "fallback_reason": fallback_reason,
     }
 
 
@@ -1047,7 +1068,11 @@ def main() -> int:
         assets_dir = Path(sb.get("assets_dir") or (sb_path.parent / "assets"))
         if not assets_dir.is_absolute():
             assets_dir = (sb_path.parent / assets_dir).resolve()
-        res = ensure_storyboard_images(sb, assets_dir, engine=args.engine, model=args.model, style=args.style, video_preset=sb.get("preset"), aspect=args.aspect or sb.get("aspect", "16:9"), match_tone=args.match_tone, qa_continuity=args.qa_continuity, force=do_force, debug_overlay=args.debug_overlay, allow_procedural_fallback=not args.require_api_images)
+        try:
+            res = ensure_storyboard_images(sb, assets_dir, engine=args.engine, model=args.model, style=args.style, video_preset=sb.get("preset"), aspect=args.aspect or sb.get("aspect", "16:9"), match_tone=args.match_tone, qa_continuity=args.qa_continuity, force=do_force, debug_overlay=args.debug_overlay, allow_procedural_fallback=not args.require_api_images)
+        except RuntimeError as e:
+            print(f"ERROR: {e}", file=sys.stderr, flush=True)
+            return 4
         print(f"GENERATED: {len(res)} plate(s) -> {assets_dir}")
         for r in res:
             qa_txt = f"  QA={r['qa']['status']}({r['qa']['score']})" if r.get("qa") else ""
@@ -1055,14 +1080,19 @@ def main() -> int:
         return 0
     if not args.prompt:
         ap.error("Provide --list-styles, --prompt, --storyboard, or --qa-pair.")
-    print(json.dumps(generate_image(
-        args.prompt, Path(args.out or "generated_plate.png").resolve(),
-        engine=args.engine, model=args.model, style=args.style, perspective=args.perspective,
-        lighting=args.lighting, harmony=args.harmony, aspect=args.aspect or "16:9", role=args.role,
-        delta=args.delta, head_ref=args.head_ref, tail_ref=args.tail_ref, transparent=args.transparent,
-        match_tone=args.match_tone, qa_continuity=args.qa_continuity, force=do_force,
-        debug_overlay=args.debug_overlay, allow_procedural_fallback=not args.require_api_images,
-    ), indent=2))
+    try:
+        rec = generate_image(
+            args.prompt, Path(args.out or "generated_plate.png").resolve(),
+            engine=args.engine, model=args.model, style=args.style, perspective=args.perspective,
+            lighting=args.lighting, harmony=args.harmony, aspect=args.aspect or "16:9", role=args.role,
+            delta=args.delta, head_ref=args.head_ref, tail_ref=args.tail_ref, transparent=args.transparent,
+            match_tone=args.match_tone, qa_continuity=args.qa_continuity, force=do_force,
+            debug_overlay=args.debug_overlay, allow_procedural_fallback=not args.require_api_images,
+        )
+    except RuntimeError as e:
+        print(f"ERROR: {e}", file=sys.stderr, flush=True)
+        return 4
+    print(json.dumps(rec, indent=2))
     return 0
 
 

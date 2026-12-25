@@ -180,6 +180,44 @@ def _resolve_sb(raw: str) -> Path:
     return _safe_path(str(p / "storyboard.json"), "storyboard_path") if p.is_dir() else p
 
 
+def _validate_storyboard_paths(sb: dict[str, Any], sb_path: Path) -> Path:
+    """Confine EVERY path referenced inside storyboard.json strictly inside ALLOWED_ROOT."""
+    base_dir = sb_path.parent
+    raw_assets = sb.get("assets_dir")
+    assets_dir = _safe_path(
+        str(raw_assets if (raw_assets and Path(str(raw_assets)).is_absolute()) else (base_dir / (raw_assets or "assets"))),
+        "assets_dir",
+    )
+    for top_k in ("music_track", "audio_ref"):
+        val = sb.get(top_k)
+        if val:
+            vp = Path(str(val))
+            _safe_path(str(vp if vp.is_absolute() else base_dir / vp), top_k)
+
+    for idx, sc in enumerate(sb.get("scenes") or [], start=1):
+        if not isinstance(sc, dict):
+            continue
+        vis = sc.get("visual") if isinstance(sc.get("visual"), dict) else {}
+        refs: list[tuple[str, str]] = []
+        for rk in ("image", "clip", "head_image", "tail_image"):
+            if sc.get(rk):
+                refs.append((f"scenes[{idx}].{rk}", str(sc[rk])))
+        for img_item in (sc.get("images") or []):
+            if img_item:
+                refs.append((f"scenes[{idx}].images", str(img_item)))
+        for rk in ("head_ref", "tail_ref"):
+            if vis.get(rk):
+                refs.append((f"scenes[{idx}].visual.{rk}", str(vis[rk])))
+        for group in ("nodes", "cards"):
+            for item in (sc.get(group) or []):
+                if isinstance(item, dict) and item.get("image"):
+                    refs.append((f"scenes[{idx}].{group}.image", str(item["image"])))
+        for label, rval in refs:
+            rp = Path(rval)
+            _safe_path(str(rp if rp.is_absolute() else assets_dir / rp), label)
+    return assets_dir
+
+
 def _handle_tool(name: str, args: dict[str, Any]) -> tuple[bool, Any]:
     if name == "knit_list_styles":
         vis = gi.load_visual_catalog()
@@ -202,9 +240,7 @@ def _handle_tool(name: str, args: dict[str, Any]) -> tuple[bool, Any]:
         if not sb_path.exists():
             return True, {"error": f"Storyboard not found: {sb_path}"}
         sb = json.loads(sb_path.read_text(encoding="utf-8-sig"))
-        assets_dir = Path(sb.get("assets_dir", sb_path.parent / "assets"))
-        if not assets_dir.is_absolute():
-            assets_dir = (sb_path.parent / assets_dir).resolve()
+        assets_dir = _validate_storyboard_paths(sb, sb_path)
         errs, warns = rv.validate_storyboard(sb, assets_dir=assets_dir, strict=bool(args.get("strict", True)), base_dir=sb_path.parent)
         return False, {"valid": not errs, "errors": errs, "warnings": warns}
     if name == "knit_generate_images":
@@ -212,7 +248,7 @@ def _handle_tool(name: str, args: dict[str, Any]) -> tuple[bool, Any]:
         if not sb_path.exists():
             return True, {"error": f"Storyboard not found: {sb_path}"}
         sb = json.loads(sb_path.read_text(encoding="utf-8-sig"))
-        assets_dir = _safe_path(str(sb.get("assets_dir", sb_path.parent / "assets")), "assets_dir")
+        assets_dir = _validate_storyboard_paths(sb, sb_path)
         eng = str(args.get("engine", "auto")).lower()
         fal_warn = None
         if eng == "fal" or (eng == "auto" and not os.environ.get("GEMINI_API_KEY") and not os.environ.get("GOOGLE_API_KEY") and os.environ.get("FAL_KEY")):
@@ -249,6 +285,9 @@ def _handle_tool(name: str, args: dict[str, Any]) -> tuple[bool, Any]:
         return False, {"storyboard_path": str(sb_file), "assets_dir": str(sb_file.parent / "assets")}
     if name == "knit_render_video":
         sb_path = _resolve_sb(args["storyboard_path"])
+        if sb_path.exists():
+            sb_obj = json.loads(sb_path.read_text(encoding="utf-8-sig"))
+            _validate_storyboard_paths(sb_obj, sb_path)
         out_path = _safe_path(args["output_path"], "output_path") if args.get("output_path") else _safe_path(str(sb_path.parent / "output.mp4"), "output_path")
         cmd = [sys.executable, str(SCRIPT_DIR / "render_video.py"), str(sb_path), str(out_path)]
         for flag, key in [
