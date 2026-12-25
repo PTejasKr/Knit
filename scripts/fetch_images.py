@@ -30,7 +30,14 @@ def fetch(query: str, out_dir: Path, count: int = 3, min_width: int = 800) -> li
     assets = out_dir / "assets"
     assets.mkdir(parents=True, exist_ok=True)
     credits_path = assets / "credits.json"
-    credits = json.loads(credits_path.read_text(encoding="utf-8-sig")) if credits_path.exists() else []
+    credits = []
+    if credits_path.exists():
+        try:
+            loaded = json.loads(credits_path.read_text(encoding="utf-8-sig"))
+            if isinstance(loaded, list):
+                credits = loaded
+        except Exception:
+            credits = []
 
     params = urllib.parse.urlencode({
         "action": "query",
@@ -63,7 +70,7 @@ def fetch(query: str, out_dir: Path, count: int = 3, min_width: int = 800) -> li
         if w < min_width or h < 400:
             continue
         url = info.get("thumburl") or info.get("url")
-        if not url:
+        if not url or not str(url).startswith(("https://", "http://")):
             continue
         ext = ".jpg" if mime == "image/jpeg" else (".png" if mime == "image/png" else ".webp")
         fname = f"web_{prefix}_{idx:02d}{ext}"

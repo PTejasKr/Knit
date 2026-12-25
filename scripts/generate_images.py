@@ -823,7 +823,10 @@ def _generate_fal(spec: dict[str, Any], prompt: str, out_path: Path, model_id: s
     img_list = data.get("images") or []
     if not img_list or not img_list[0].get("url"):
         raise RuntimeError(f"Fal response missing image URL: {list(data.keys())}")
-    with urllib.request.urlopen(img_list[0]["url"], timeout=60) as ir:
+    img_url = str(img_list[0]["url"])
+    if not img_url.startswith(("https://", "http://")):
+        raise RuntimeError(f"Unsafe Fal image URL scheme: {img_url[:40]}")
+    with urllib.request.urlopen(img_url, timeout=60) as ir:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_bytes(ir.read())
     return out_path, model_id
@@ -865,7 +868,11 @@ def generate_image(
         if not allow_procedural_fallback:
             raise RuntimeError(msg.replace("IMAGE_GEN_WARNING", "IMAGE_GEN_ERROR"))
         print(f"  [warn] {msg}", file=sys.stderr, flush=True)
-    p_hash = hashlib.sha256(json.dumps({"p": spec["prompt"], "eng": eng, "m": model, "ar": aspect, "role": role, "idx": shot_index, "seed": chain_seed}, sort_keys=True).encode("utf-8")).hexdigest()[:12]
+    p_hash = hashlib.sha256(json.dumps({
+        "p": spec["prompt"], "eng": eng, "m": model, "ar": aspect, "role": role,
+        "hr": str(head_p) if head_p else None, "tr": str(tail_p) if tail_p else None,
+        "dbg": bool(debug_overlay), "idx": shot_index, "seed": chain_seed,
+    }, sort_keys=True).encode("utf-8")).hexdigest()[:12]
     used_model, cached = eng, False
     if out.exists() and not force:
         cached = True
@@ -992,7 +999,8 @@ def main() -> int:
     ap.add_argument("--perspective")
     ap.add_argument("--lighting")
     ap.add_argument("--harmony")
-    ap.add_argument("--aspect", default="16:9", choices=sorted(_SUPPORTED_ASPECTS))
+    ap.add_argument("--aspect", default=None, choices=sorted(_SUPPORTED_ASPECTS),
+                    help="Aspect ratio override (defaults to storyboard's 'aspect' or 16:9)")
     ap.add_argument("--role", default="standalone", choices=["standalone", "anchor", "head", "bridge", "tail"])
     ap.add_argument("--delta")
     ap.add_argument("--head-ref")
@@ -1007,7 +1015,7 @@ def main() -> int:
     if args.list_styles:
         _print_catalog(); return 0
     if args.qa_pair:
-        report = evaluate_head_tail_qa(args.qa_pair[0], args.qa_pair[1], aspect=args.aspect)
+        report = evaluate_head_tail_qa(args.qa_pair[0], args.qa_pair[1], aspect=args.aspect or "16:9")
         print(json.dumps(report, indent=2))
         return 0 if report["status"] != "FAIL" else 2
     if args.storyboard:
@@ -1029,7 +1037,7 @@ def main() -> int:
     print(json.dumps(generate_image(
         args.prompt, Path(args.out or "generated_plate.png").resolve(),
         engine=args.engine, model=args.model, style=args.style, perspective=args.perspective,
-        lighting=args.lighting, harmony=args.harmony, aspect=args.aspect, role=args.role,
+        lighting=args.lighting, harmony=args.harmony, aspect=args.aspect or "16:9", role=args.role,
         delta=args.delta, head_ref=args.head_ref, tail_ref=args.tail_ref, transparent=args.transparent,
         match_tone=args.match_tone, qa_continuity=args.qa_continuity, force=args.force,
         debug_overlay=args.debug_overlay, allow_procedural_fallback=not args.require_api_images,

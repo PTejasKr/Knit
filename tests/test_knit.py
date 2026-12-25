@@ -536,6 +536,57 @@ class TestFontPairingAndImageGen(unittest.TestCase):
             self.assertFalse(ok)
             self.assertIn("espeak", rv._LAST_OFFLINE_TTS_ERROR)
 
+    def test_audit_bugfix_regressions(self):
+        import shutil
+        import subprocess
+        import unittest.mock as mock
+
+        # 1) max_duration invalid types & fonts non-dict yield clean errors (no traceback)
+        for bad_md in ("abc", -10, True):
+            errs, _ = rv.validate_storyboard({"max_duration": bad_md, "scenes": [{"type": "stat_slam", "value": "1"}]})
+            self.assertTrue(any("max_duration" in e for e in errs), f"{bad_md}: {errs}")
+        errs_f, _ = rv.validate_storyboard({"fonts": "not-a-dict", "scenes": [{"type": "stat_slam", "value": "1"}]})
+        self.assertTrue(any("'fonts'" in e for e in errs_f), errs_f)
+
+        # 2) edge-tts exception message surfaced in rec['tts_error']
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.object(rv, "_synth_edge", side_effect=RuntimeError("TLS handshake reset")):
+                recs = rv.synthesize_scene_audio(
+                    [{"type": "stat_slam", "narration": "Hello."}],
+                    Path(td), "en-US-AndrewMultilingualNeural", "+0%",
+                    use_tts=True, tts_engine="edge",
+                )
+            self.assertIn("TLS handshake reset", recs[0]["tts_error"])
+
+        # 3) generate_images.py --storyboard honors 9:16 storyboard aspect when --aspect is omitted
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            sb_p = d / "sb.json"
+            sb_p.write_text(json.dumps({
+                "aspect": "9:16",
+                "scenes": [{"type": "title_echo", "title": "Vert", "image_prompt": "Towering arch"}],
+            }), encoding="utf-8")
+            r = subprocess.run(
+                [sys.executable, str(ROOT / "scripts" / "generate_images.py"),
+                 "--storyboard", str(sb_p), "--engine", "procedural"],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(r.returncode, 0, r.stderr)
+            gen_imgs = list((d / "assets").glob("gen_*.png"))
+            self.assertEqual(len(gen_imgs), 1)
+            with Image.open(gen_imgs[0]) as im:
+                self.assertLess(im.width, im.height, f"Expected portrait 9:16 image, got {im.size}")
+
+        # 4) audio_vibe returns 96.0 BPM default on silence (not 160.0 argmax artifact)
+        if shutil.which("ffmpeg"):
+            with tempfile.TemporaryDirectory() as td:
+                wav = Path(td) / "quiet.wav"
+                with wave.open(str(wav), "wb") as wf:
+                    wf.setnchannels(1); wf.setsampwidth(2); wf.setframerate(24000)
+                    wf.writeframes(np.zeros(24000 * 2, dtype=np.int16).tobytes())
+                info = av.analyze_audio_vibe(wav)
+                self.assertEqual(info["tempo_bpm"], 96.0)
+
 
 if __name__ == "__main__":
     unittest.main()

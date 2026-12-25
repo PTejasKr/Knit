@@ -1005,6 +1005,7 @@ def synthesize_scene_audio(scenes: list[dict], work_dir: Path, voice: str, rate:
             meta_json = audio_dir / f"s{i:02d}_{hkey}.json"
             synthesized = False
 
+            edge_err = ""
             # 1) Try edge-tts (unless offline-only)
             if tts_engine in ("auto", "edge"):
                 try:
@@ -1038,6 +1039,7 @@ def synthesize_scene_audio(scenes: list[dict], work_dir: Path, voice: str, rate:
                         rec["tts_status"] = "edge"
                         synthesized = True
                 except Exception as e:
+                    edge_err = str(e).strip()[:160]
                     print(f"  [tts edge fail scene {i+1}] {e}", file=sys.stderr)
 
             # 2) Offline OS TTS fallback (auto or offline-only)
@@ -1060,7 +1062,7 @@ def synthesize_scene_audio(scenes: list[dict], work_dir: Path, voice: str, rate:
                 rec["tts_status"] = "silent_fallback"
                 reasons = []
                 if tts_engine in ("auto", "edge"):
-                    reasons.append("edge-tts failed")
+                    reasons.append(f"edge-tts failed: {edge_err}" if edge_err else "edge-tts failed")
                 if tts_engine in ("auto", "offline"):
                     reasons.append(_LAST_OFFLINE_TTS_ERROR or "offline OS TTS failed")
                 rec["tts_error"] = "; ".join(reasons) or f"engine '{tts_engine}' produced no audio"
@@ -2593,11 +2595,21 @@ def validate_storyboard(sb: Any, assets_dir: Path | None = None,
         warns.append(
             f"Long total narration ({total_words} words, ~{est_total_s:.0f}s / {est_total_s / 60:.1f} min at ~150 WPM)."
         )
+    if "fonts" in sb:
+        if not isinstance(sb["fonts"], dict):
+            errors.append("'fonts' must be a JSON object mapping roles to font names.")
+        else:
+            f_spec = fp_mod.synthesize_font_pair(sb["fonts"])
+            warns.extend(f_spec.get("warnings") or [])
+
     max_dur = sb.get("max_duration")
-    if max_dur is not None and est_total_s > float(max_dur):
-        errors.append(
-            f"Narration (~{est_total_s:.0f}s, {total_words} words) exceeds storyboard max_duration ({max_dur}s)."
-        )
+    if max_dur is not None:
+        if isinstance(max_dur, bool) or not isinstance(max_dur, (int, float)) or float(max_dur) <= 0:
+            errors.append(f"'max_duration' must be a positive number (seconds), got {max_dur!r}.")
+        elif est_total_s > float(max_dur):
+            errors.append(
+                f"Narration (~{est_total_s:.0f}s, {total_words} words) exceeds storyboard max_duration ({max_dur}s)."
+            )
     return errors, warns
 
 
@@ -2904,36 +2916,56 @@ def main() -> int:
     qa_tiles: list[tuple[str, np.ndarray]] = []
     poster_saved = False
 
-    for i, (sc, rec) in enumerate(zip(scenes, tts_recs)):
-        dur = rec["duration"]
-        n_frames = rec["n_frames"]
-        mid_fi = min(n_frames - 1, max(0, int(n_frames * 0.55)))
-        tr_name = sc.get("transition", "split_invert") if i > 0 else "cut"
-        tr_n = min(n_frames // 2, transition_frames_count(tr_name, fps))
-        print(f"  [{i+1}/{len(scenes)}] {sc.get('type')} ({dur:.2f}s, {n_frames}f, {tr_name})", flush=True)
+    pipe_broken = False
+    render_err: Exception | None = None
+    try:
+        for i, (sc, rec) in enumerate(zip(scenes, tts_recs)):
+            dur = rec["duration"]
+            n_frames = rec["n_frames"]
+            mid_fi = min(n_frames - 1, max(0, int(n_frames * 0.55)))
+            tr_name = sc.get("transition", "split_invert") if i > 0 else "cut"
+            tr_n = min(n_frames // 2, transition_frames_count(tr_name, fps))
+            print(f"  [{i+1}/{len(scenes)}] {sc.get('type')} ({dur:.2f}s, {n_frames}f, {tr_name})", flush=True)
 
-        for fi in range(n_frames):
-            t_local = fi / fps
-            frame = renderer.render_scene(sc, t_local, dur, rec["words"], show_captions=show_captions)
-            if fi < tr_n and prev_tail is not None:
-                frame = apply_transition(tr_name, prev_tail, frame, (fi + 1) / (tr_n + 1))
-            proc.stdin.write(frame.tobytes())
-            frames_written += 1
-            if fi == mid_fi:
-                thumb = cv2.resize(frame, (480, 270) if w >= h else (270, 480), interpolation=cv2.INTER_AREA)
-                qa_tiles.append((f"{i+1}:{sc.get('type', 'scene')}", thumb))
-                if i == 0 and not poster_saved:
-                    Image.fromarray(frame).save(work_dir / "poster.png")
-                    poster_saved = True
-            if fi == n_frames - 1:
-                prev_tail = frame
-
-    proc.stdin.close()
-    renderer.assets.close()
-    rc = proc.wait()
-    if rc != 0:
+            for fi in range(n_frames):
+                t_local = fi / fps
+                frame = renderer.render_scene(sc, t_local, dur, rec["words"], show_captions=show_captions)
+                if fi < tr_n and prev_tail is not None:
+                    frame = apply_transition(tr_name, prev_tail, frame, (fi + 1) / (tr_n + 1))
+                try:
+                    proc.stdin.write(frame.tobytes())
+                except BrokenPipeError:
+                    pipe_broken = True
+                    break
+                frames_written += 1
+                if fi == mid_fi:
+                    thumb = cv2.resize(frame, (480, 270) if w >= h else (270, 480), interpolation=cv2.INTER_AREA)
+                    qa_tiles.append((f"{i+1}:{sc.get('type', 'scene')}", thumb))
+                    if i == 0 and not poster_saved:
+                        Image.fromarray(frame).save(work_dir / "poster.png")
+                        poster_saved = True
+                if fi == n_frames - 1:
+                    prev_tail = frame
+            if pipe_broken:
+                break
+    except Exception as e:
+        render_err = e
+    finally:
+        try:
+            if proc.stdin and not proc.stdin.closed:
+                proc.stdin.close()
+        except Exception:
+            pass
+        renderer.assets.close()
+        if render_err is not None:
+            proc.terminate()
+        rc = proc.wait()
+    if render_err is not None:
+        print(f"ERROR: Render failed: {render_err}", file=sys.stderr)
+        return 1
+    if pipe_broken or rc != 0:
         print(f"ERROR: ffmpeg exited with {rc}", file=sys.stderr)
-        return rc
+        return rc or 1
 
     # Zero-cost QA contact sheet captured straight from RAM during render!
     if qa_tiles:

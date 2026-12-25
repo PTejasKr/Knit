@@ -118,14 +118,17 @@ def analyze_audio_vibe(path: str | Path) -> dict[str, Any]:
     # Rough tempo/BPM via positive RMS onset autocorrelation (60..160 BPM)
     onset = np.maximum(0.0, np.diff(rms))
     onset -= onset.mean()
-    ac = np.correlate(onset, onset, mode="full")[len(onset) - 1:]
-    min_lag = int(60.0 / 160.0 / 0.05)
-    max_lag = min(len(ac) - 1, int(60.0 / 60.0 / 0.05))
-    if max_lag > min_lag:
-        best_lag = min_lag + int(np.argmax(ac[min_lag:max_lag]))
-        bpm = float(60.0 / (best_lag * 0.05))
-    else:
+    if len(onset) < 4 or float(np.std(onset)) < 1e-7:
         bpm = 96.0
+    else:
+        ac = np.correlate(onset, onset, mode="full")[len(onset) - 1:]
+        min_lag = int(60.0 / 160.0 / 0.05)
+        max_lag = min(len(ac) - 1, int(60.0 / 60.0 / 0.05))
+        if max_lag > min_lag:
+            best_lag = min_lag + int(np.argmax(ac[min_lag:max_lag]))
+            bpm = float(60.0 / (best_lag * 0.05))
+        else:
+            bpm = 96.0
 
     # Map features to Circumplex arousal [0..1] and brightness/valence proxy [0..1]
     arousal = float(np.clip((mean_db + 34.0) / 18.0 * 0.55 + (bpm - 65.0) / 85.0 * 0.25 + (1.0 - pause_ratio) * 0.20, 0.0, 1.0))
@@ -162,7 +165,7 @@ def detect_storyboard_vibe(sb: dict) -> str:
     scenes = sb.get("scenes", [])
     types = [s.get("type", "") for s in scenes]
     trs = [s.get("transition", "") for s in scenes]
-    if accent == "red" or types.count("halftone_dossier") >= 1 and "glitch_invert" in trs:
+    if accent == "red" or (types.count("halftone_dossier") >= 1 and "glitch_invert" in trs):
         return "investigative"
     if "diagram_rays" in types or "diagram_flow" in types:
         return "curiosity"

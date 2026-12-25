@@ -77,6 +77,8 @@ TOOLS: list[dict[str, Any]] = [
                 "style": {"type": "string"},
                 "qa_continuity": {"type": "boolean", "default": True},
                 "match_tone": {"type": "number", "default": 0.0},
+                "debug_overlay": {"type": "boolean", "default": False},
+                "require_api_images": {"type": "boolean", "default": False},
                 "force": {"type": "boolean", "default": False},
             },
             "required": ["storyboard_path"],
@@ -112,6 +114,9 @@ TOOLS: list[dict[str, Any]] = [
                 "image_engine": {"type": "string", "enum": ["auto", "nano_banana", "gemini", "imagen", "fal", "wikimedia", "procedural"]},
                 "qa_continuity": {"type": "boolean", "default": False},
                 "match_tone": {"type": "number", "default": 0.0},
+                "debug_overlay": {"type": "boolean", "default": False},
+                "require_api_images": {"type": "boolean", "default": False},
+                "strict_narration": {"type": "boolean", "default": False},
                 "tts_engine": {"type": "string", "enum": ["auto", "edge", "offline", "none"], "default": "auto"},
                 "preview": {"type": "boolean", "default": False},
                 "safe_zones": {"type": "boolean", "default": False},
@@ -168,6 +173,8 @@ def _handle_tool(name: str, args: dict[str, Any]) -> tuple[bool, Any]:
             style=args.get("style"), video_preset=sb.get("preset"),
             aspect=str(sb.get("aspect", "16:9")), match_tone=float(args.get("match_tone", 0.0)),
             qa_continuity=bool(args.get("qa_continuity", True)), force=bool(args.get("force", False)),
+            debug_overlay=bool(args.get("debug_overlay", False)),
+            allow_procedural_fallback=not bool(args.get("require_api_images", False)),
         )
         return False, {"generated": res, "continuity_file": str(assets_dir / "continuity.json")}
     if name == "knit_grade_image":
@@ -186,7 +193,11 @@ def _handle_tool(name: str, args: dict[str, Any]) -> tuple[bool, Any]:
                 cmd.extend([flag, str(args[key])])
         if args.get("match_tone"):
             cmd.extend(["--match-tone", str(args["match_tone"])])
-        for flag, key in [("--qa-continuity", "qa_continuity"), ("--preview", "preview"), ("--safe-zones", "safe_zones")]:
+        for flag, key in [
+            ("--qa-continuity", "qa_continuity"), ("--preview", "preview"), ("--safe-zones", "safe_zones"),
+            ("--debug-overlay", "debug_overlay"), ("--require-api-images", "require_api_images"),
+            ("--strict-narration", "strict_narration"),
+        ]:
             if args.get(key):
                 cmd.append(flag)
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)

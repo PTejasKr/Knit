@@ -121,7 +121,9 @@ def main() -> int:
             if ext not in IMG_EXTS:
                 continue
             try:
-                digest = hashlib.md5(fp.read_bytes()[:65536] + str(fp.stat().st_size).encode()).hexdigest()
+                with fp.open("rb") as f:
+                    head = f.read(65536)
+                digest = hashlib.md5(head + str(fp.stat().st_size).encode()).hexdigest()
                 if digest in seen_hash:
                     continue
                 with Image.open(fp) as im:

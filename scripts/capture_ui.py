@@ -164,92 +164,92 @@ def main() -> int:
             ctx_kw["record_video_size"] = {"width": args.width, "height": args.height}
 
         ctx = browser.new_context(**ctx_kw)
-        page = ctx.new_page()
-        page.goto(args.url, wait_until="networkidle", timeout=45000)
-        page.wait_for_timeout(args.wait)
+        vid_obj = None
+        try:
+            page = ctx.new_page()
+            page.goto(args.url, wait_until="networkidle", timeout=45000)
+            page.wait_for_timeout(args.wait)
 
-        if args.discover:
-            els = discover_elements(page)
-            print(f"DISCOVERED: {len(els)} visible interactive elements")
-            for e in els:
-                meta = f"#{e['id']}" if e["id"] else (f"[name={e['name']}]" if e["name"] else e["type"])
-                print(f"  - <{e['tag']} {meta}> {e['text']}")
-            ctx.close()
-            browser.close()
-            return 0
+            if args.discover:
+                els = discover_elements(page)
+                print(f"DISCOVERED: {len(els)} visible interactive elements")
+                for e in els:
+                    meta = f"#{e['id']}" if e["id"] else (f"[name={e['name']}]" if e["name"] else e["type"])
+                    print(f"  - <{e['tag']} {meta}> {e['text']}")
+                return 0
 
-        if args.record:
-            page.evaluate(CURSOR_JS)
+            if args.record:
+                page.evaluate(CURSOR_JS)
 
-        if plan:
-            shot_idx = 1
-            for step in plan:
-                act = step.get("action", "").lower()
-                if act == "wait":
-                    page.wait_for_timeout(int(step.get("ms", 600)))
-                elif act in ("click", "fill", "hover"):
-                    sel = step["selector"]
-                    loc = page.locator(sel).first
-                    if loc.count() == 0:
-                        vis = discover_elements(page)[:12]
-                        print(f"REHEARSAL_FAIL: selector '{sel}' not found. Sample visible controls:", file=sys.stderr)
-                        for v in vis:
-                            print(f"  <{v['tag']}> {v['text']}", file=sys.stderr)
-                        ctx.close()
-                        browser.close()
-                        return 3
-                    if act == "click":
-                        loc.click(timeout=10000)
-                    elif act == "fill":
-                        loc.fill(step.get("value", ""), timeout=10000)
-                    else:
-                        loc.hover(timeout=10000)
-                elif act == "scroll":
-                    page.mouse.wheel(0, int(step.get("dy", 500)))
-                    page.wait_for_timeout(350)
-                elif act == "orbit":
-                    drag_orbit(page, args.width, args.height,
-                               dx=float(step.get("dx", 240)),
-                               dy=float(step.get("dy", 0)),
-                               steps=int(step.get("steps", 20)))
-                elif act == "shot":
-                    name = step.get("name") or f"ui_{shot_idx:02d}.png"
-                    if not name.endswith((".png", ".jpg")):
-                        name += ".png"
+            if plan:
+                shot_idx = 1
+                for step in plan:
+                    act = step.get("action", "").lower()
+                    if act == "wait":
+                        page.wait_for_timeout(int(step.get("ms", 600)))
+                    elif act in ("click", "fill", "hover"):
+                        sel = step["selector"]
+                        loc = page.locator(sel).first
+                        if loc.count() == 0:
+                            vis = discover_elements(page)[:12]
+                            print(f"REHEARSAL_FAIL: selector '{sel}' not found. Sample visible controls:", file=sys.stderr)
+                            for v in vis:
+                                print(f"  <{v['tag']}> {v['text']}", file=sys.stderr)
+                            return 3
+                        if act == "click":
+                            loc.click(timeout=10000)
+                        elif act == "fill":
+                            loc.fill(step.get("value", ""), timeout=10000)
+                        else:
+                            loc.hover(timeout=10000)
+                    elif act == "scroll":
+                        page.mouse.wheel(0, int(step.get("dy", 500)))
+                        page.wait_for_timeout(350)
+                    elif act == "orbit":
+                        drag_orbit(page, args.width, args.height,
+                                   dx=float(step.get("dx", 240)),
+                                   dy=float(step.get("dy", 0)),
+                                   steps=int(step.get("steps", 20)))
+                    elif act == "shot":
+                        raw_name = step.get("name") or f"ui_{shot_idx:02d}.png"
+                        name = Path(str(raw_name)).name or f"ui_{shot_idx:02d}.png"
+                        if not name.lower().endswith((".png", ".jpg")):
+                            name += ".png"
+                        page.screenshot(path=str(assets / name))
+                        saved.append(name)
+                        shot_idx += 1
+            elif args.orbit:
+                # 4-angle 3D turntable capture
+                angles = [
+                    ("3d_hero.png", 0, 0),
+                    ("3d_quarter.png", 210, -25),
+                    ("3d_side.png", 240, 20),
+                    ("3d_detail.png", -160, -70),
+                ]
+                for name, dx, dy in angles:
+                    if dx or dy:
+                        drag_orbit(page, args.width, args.height, dx=dx, dy=dy, steps=24)
                     page.screenshot(path=str(assets / name))
                     saved.append(name)
-                    shot_idx += 1
-        elif args.orbit:
-            # 4-angle 3D turntable capture
-            angles = [
-                ("3d_hero.png", 0, 0),
-                ("3d_quarter.png", 210, -25),
-                ("3d_side.png", 240, 20),
-                ("3d_detail.png", -160, -70),
-            ]
-            for name, dx, dy in angles:
-                if dx or dy:
-                    drag_orbit(page, args.width, args.height, dx=dx, dy=dy, steps=24)
-                page.screenshot(path=str(assets / name))
-                saved.append(name)
-        else:
-            # Default: hero + scrolled mid + lower view
-            page.screenshot(path=str(assets / "ui_hero.png"))
-            saved.append("ui_hero.png")
-            total_h = page.evaluate("() => document.body.scrollHeight") or 0
-            if total_h > args.height * 1.2:
-                page.evaluate("() => window.scrollTo({top: document.body.scrollHeight * 0.45, behavior: 'smooth'})")
-                page.wait_for_timeout(700)
-                page.screenshot(path=str(assets / "ui_mid.png"))
-                saved.append("ui_mid.png")
-                page.evaluate("() => window.scrollTo({top: document.body.scrollHeight * 0.85, behavior: 'smooth'})")
-                page.wait_for_timeout(700)
-                page.screenshot(path=str(assets / "ui_bottom.png"))
-                saved.append("ui_bottom.png")
+            else:
+                # Default: hero + scrolled mid + lower view
+                page.screenshot(path=str(assets / "ui_hero.png"))
+                saved.append("ui_hero.png")
+                total_h = page.evaluate("() => document.body.scrollHeight") or 0
+                if total_h > args.height * 1.2:
+                    page.evaluate("() => window.scrollTo({top: document.body.scrollHeight * 0.45, behavior: 'smooth'})")
+                    page.wait_for_timeout(700)
+                    page.screenshot(path=str(assets / "ui_mid.png"))
+                    saved.append("ui_mid.png")
+                    page.evaluate("() => window.scrollTo({top: document.body.scrollHeight * 0.85, behavior: 'smooth'})")
+                    page.wait_for_timeout(700)
+                    page.screenshot(path=str(assets / "ui_bottom.png"))
+                    saved.append("ui_bottom.png")
 
-        vid_obj = page.video
-        ctx.close()
-        browser.close()
+            vid_obj = page.video
+        finally:
+            ctx.close()
+            browser.close()
 
         if args.record and vid_obj is not None:
             raw = Path(vid_obj.path())
