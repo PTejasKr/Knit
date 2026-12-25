@@ -122,6 +122,24 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "knit_doctor",
+        "description": "Check local runtime readiness (ffmpeg/ffprobe, Python deps, Hindi shaping libraqm, HW encoder, offline TTS, and which API keys are configured).",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "knit_init_project",
+        "description": "Scaffold a starter <directory>/assets/ folder and minimal ready-to-render storyboard.json.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "directory": {"type": "string", "description": "Target project folder path"},
+                "preset": {"type": "string", "enum": ["minimal", "funky", "high_impact", "business"], "default": "high_impact"},
+                "platform": {"type": "string", "enum": ["youtube", "reel", "tiktok", "x", "web"]},
+            },
+            "required": ["directory"],
+        },
+    },
+    {
         "name": "knit_render_video",
         "description": "Render storyboard.json into a BT.709 stereo H.264 MP4 + English .srt sidecar + QA contact sheet.",
         "inputSchema": {
@@ -140,6 +158,13 @@ TOOLS: list[dict[str, Any]] = [
                 "debug_overlay": {"type": "boolean", "default": False},
                 "require_api_images": {"type": "boolean", "default": False},
                 "strict_narration": {"type": "boolean", "default": False},
+                "allow_silent_tts": {"type": "boolean", "default": False},
+                "allow_placeholders": {"type": "boolean", "default": False},
+                "lenient": {"type": "boolean", "default": False},
+                "validate_only": {"type": "boolean", "default": False},
+                "hw": {"type": "boolean", "default": False},
+                "no_tts": {"type": "boolean", "default": False},
+                "no_sfx": {"type": "boolean", "default": False},
                 "tts_engine": {"type": "string", "enum": ["auto", "edge", "offline", "none"], "default": "auto"},
                 "preview": {"type": "boolean", "default": False},
                 "safe_zones": {"type": "boolean", "default": False},
@@ -212,6 +237,16 @@ def _handle_tool(name: str, args: dict[str, Any]) -> tuple[bool, Any]:
         out_p = _safe_path(args["output_path"], "output_path")
         dst = cg.grade_image_file(in_p, out_p, profile=args.get("profile", "editorial_noir"), strength=float(args.get("strength", 1.0)))
         return False, {"output_path": str(dst), "profile": args.get("profile", "editorial_noir")}
+    if name == "knit_doctor":
+        return False, rv.run_doctor()
+    if name == "knit_init_project":
+        target = _safe_path(args["directory"], "directory")
+        sb_file = rv.init_project(
+            target,
+            preset_name=str(args.get("preset", "high_impact")),
+            platform_name=args.get("platform"),
+        )
+        return False, {"storyboard_path": str(sb_file), "assets_dir": str(sb_file.parent / "assets")}
     if name == "knit_render_video":
         sb_path = _resolve_sb(args["storyboard_path"])
         out_path = _safe_path(args["output_path"], "output_path") if args.get("output_path") else _safe_path(str(sb_path.parent / "output.mp4"), "output_path")
@@ -228,7 +263,10 @@ def _handle_tool(name: str, args: dict[str, Any]) -> tuple[bool, Any]:
         for flag, key in [
             ("--qa-continuity", "qa_continuity"), ("--preview", "preview"), ("--safe-zones", "safe_zones"),
             ("--debug-overlay", "debug_overlay"), ("--require-api-images", "require_api_images"),
-            ("--strict-narration", "strict_narration"),
+            ("--strict-narration", "strict_narration"), ("--allow-silent-tts", "allow_silent_tts"),
+            ("--allow-placeholders", "allow_placeholders"), ("--lenient", "lenient"),
+            ("--validate-only", "validate_only"), ("--hw", "hw"),
+            ("--no-tts", "no_tts"), ("--no-sfx", "no_sfx"),
         ]:
             if args.get(key):
                 cmd.append(flag)
@@ -239,6 +277,8 @@ def _handle_tool(name: str, args: dict[str, Any]) -> tuple[bool, Any]:
             "output_mp4": str(out_path) if out_path.exists() else None,
             "srt": str(out_path.with_suffix(".srt")) if out_path.with_suffix(".srt").exists() else None,
             "qa_sheet": str(cache / "qa_sheet.jpg") if (cache / "qa_sheet.jpg").exists() else None,
+            "poster_png": str(cache / "poster.png") if (cache / "poster.png").exists() else None,
+            "timeline_json": str(cache / "timeline.json") if (cache / "timeline.json").exists() else None,
             "stdout_tail": proc.stdout[-1200:],
             "stderr_tail": proc.stderr[-1200:],
         }

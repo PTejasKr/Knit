@@ -655,5 +655,61 @@ class TestFontPairingAndImageGen(unittest.TestCase):
             self.assertIn("🚀", srt.read_text(encoding="utf-8"))
 
 
+class TestUsabilityUX(unittest.TestCase):
+    def test_doctor_init_validate_only_and_mcp_parity(self):
+        import subprocess
+        import mcp_server as mcp
+
+        # 1) --doctor returns structured readiness without crashing
+        info = rv.run_doctor(probe_hw=False)
+        for k in ("ready", "ffmpeg", "ffprobe", "core_packages", "pil_raqm_hindi_shaping", "api_keys_configured"):
+            self.assertIn(k, info)
+
+        # 2) --init scaffolds starter project, refuses overwrite, and --validate-only creates NO mp4
+        with tempfile.TemporaryDirectory() as td:
+            proj = Path(td) / "demo_proj"
+            r_init = subprocess.run(
+                [sys.executable, str(ROOT / "scripts" / "render_video.py"),
+                 "--init", str(proj), "--platform", "reel", "--preset", "minimal"],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(r_init.returncode, 0, r_init.stderr)
+            sb_p = proj / "storyboard.json"
+            self.assertTrue(sb_p.exists() and (proj / "assets").is_dir())
+            sb_d = json.loads(sb_p.read_text(encoding="utf-8"))
+            self.assertEqual(sb_d["aspect"], "9:16")
+            self.assertEqual(sb_d["preset"], "minimal")
+
+            r_dup = subprocess.run(
+                [sys.executable, str(ROOT / "scripts" / "render_video.py"), "--init", str(proj)],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertNotEqual(r_dup.returncode, 0)
+
+            r_val = subprocess.run(
+                [sys.executable, str(ROOT / "scripts" / "render_video.py"), str(proj), "--validate-only"],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(r_val.returncode, 0, r_val.stderr)
+            self.assertIn("VALID:", r_val.stdout)
+            self.assertFalse((proj / "output.mp4").exists())
+
+        # 3) Bundled sample storyboard matches its 30 fps setting and passes --validate-only
+        sample = ROOT / "examples" / "sample_storyboard.json"
+        self.assertNotIn("24 fps", sample.read_text(encoding="utf-8"))
+        r_smp = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "render_video.py"), str(sample), "--validate-only"],
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(r_smp.returncode, 0, r_smp.stderr)
+
+        # 4) MCP tools list includes knit_doctor, knit_init_project, and validate_only parity
+        t_names = {t["name"] for t in mcp.TOOLS}
+        self.assertTrue({"knit_doctor", "knit_init_project", "knit_render_video"}.issubset(t_names))
+        rv_tool = next(t for t in mcp.TOOLS if t["name"] == "knit_render_video")
+        for prop in ("validate_only", "hw", "no_tts", "no_sfx", "allow_silent_tts", "allow_placeholders", "lenient"):
+            self.assertIn(prop, rv_tool["inputSchema"]["properties"])
+
+
 if __name__ == "__main__":
     unittest.main()

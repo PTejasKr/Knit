@@ -44,12 +44,22 @@ chmod +x install.sh && ./install.sh --install-deps
 Re-running `install.ps1` / `install.sh` **preserves your learned `custom_pairings`** inside `modules/fonts.json`.
 
 ### Optional Native MCP Tool Server (Zero Extra Deps)
-For clients that prefer typed MCP tool calls (`knit_list_styles`, `knit_pair_font`, `knit_validate_storyboard`, `knit_generate_images`, `knit_grade_image`, `knit_render_video`), add [`mcp.json.example`](mcp.json.example) to your MCP client config pointing to `scripts/mcp_server.py`.
+For clients that prefer typed MCP tool calls (`knit_doctor`, `knit_init_project`, `knit_list_styles`, `knit_pair_font`, `knit_validate_storyboard`, `knit_generate_images`, `knit_grade_image`, `knit_render_video`), add [`mcp.json.example`](mcp.json.example) to your MCP client config pointing to `scripts/mcp_server.py`.
 
 ## Quick Start
 
 ```bash
-# Render the bundled sample storyboard
+# 1. Check your setup (ffmpeg, deps, Hindi raqm shaping, offline TTS, HW encoder, API keys)
+python scripts/render_video.py --doctor
+
+# 2. Scaffold a starter project (creates assets/ + storyboard.json)
+python scripts/render_video.py --init my_demo --platform youtube --preset high_impact
+
+# 3. Validate fast with zero TTS or render time
+python scripts/render_video.py my_demo --validate-only
+
+# 4. Render the starter project (or the bundled sample storyboard)
+python scripts/render_video.py my_demo --preview
 python scripts/render_video.py examples/sample_storyboard.json out_demo.mp4
 
 # Inspect built-in & custom font pairs / classify any unlisted font
@@ -81,6 +91,7 @@ python "<SKILL_DIR>/scripts/render_video.py" ./my_demo
 ```
 
 ### Key CLI Flags (`scripts/render_video.py`)
+- **Workflow & Preflight:** `--doctor` *(env & API-key check)*, `--init <dir>` *(scaffold `assets/` + starter `storyboard.json`)*, `--validate-only` / `--dry-run` *(preflight + runtime estimate, zero render)*
 - **Style & Format:** `--preset minimal|funky|high_impact|business`, `--platform youtube|reel|tiktok|x|web` *(sets default aspect: `reel`/`tiktok`→`9:16`, others→`16:9`; warns if storyboard overrides it)*, `--color-grade auto|editorial_noir|warm_documentary|executive_clean|kinetic_pop|golden_cinema|blueprint_lab|none`, `--preview`, `--safe-zones`, `--hw` *(probes encoder with a test frame and falls back to `libx264` with warning if unavailable)*
 - **Image / Graphic Failsafes:** `--debug-overlay` *(off by default — procedural images are clean)*, `--require-api-images` *(exit code 4 instead of procedural fallback when no API key is set)*, `--strict-narration` *(exit code 2 if any scene lacks narration while TTS is enabled)*
 - **Subtitles & Language:** `--narration-lang en|hi|hinglish|es|fr|...`, `--subtitle-lang en|match` *(default `en` — captions & `.srt` stay in **English** even when TTS speaks Hindi, Hinglish, or other languages via per-scene `"subtitle_en"`)*

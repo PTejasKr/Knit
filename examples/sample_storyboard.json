@@ -18,7 +18,7 @@
       "transition": "split_invert",
       "theme": "paper",
       "title": "3-STEP WORKFLOW",
-      "subtitle": "Drop screenshots or clips into assets/ — render locally at 24 fps.",
+      "subtitle": "Drop screenshots or clips into assets/ — render locally at 30 fps.",
       "nodes": [
         {"label": "Capture", "sub": "MCP / folder / 3D"},
         {"label": "Storyboard", "sub": "~60 lines of JSON"},

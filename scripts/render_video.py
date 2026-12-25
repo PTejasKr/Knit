@@ -22,6 +22,8 @@ import random
 import shutil
 import subprocess
 import sys
+import time
+import importlib.util
 import wave
 from functools import lru_cache
 from pathlib import Path
@@ -2659,52 +2661,183 @@ def validate_storyboard(sb: Any, assets_dir: Path | None = None,
 
 
 # ---------------------------------------------------------------------------
+# Usability helpers (--doctor, --init, --validate-only)
+# ---------------------------------------------------------------------------
+def run_doctor(probe_hw: bool = True) -> dict[str, Any]:
+    """Inspect local runtime readiness without leaking secret API key values."""
+    tools = {t: bool(shutil.which(t)) for t in ("ffmpeg", "ffprobe", "espeak-ng", "espeak", "say")}
+    core_pkgs = {m: bool(importlib.util.find_spec(m)) for m in ("cv2", "PIL", "numpy", "edge_tts")}
+    opt_pkgs = {m: bool(importlib.util.find_spec(m)) for m in ("playwright", "google.genai")}
+    offline_tts = (
+        "Windows SAPI" if sys.platform.startswith("win")
+        else ("macOS say" if tools["say"] else ("espeak-ng" if tools["espeak-ng"] else ("espeak" if tools["espeak"] else None)))
+    )
+    api_keys = {
+        k: bool(os.environ.get(k))
+        for k in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "FAL_KEY")
+    }
+    raqm_ok = _has_raqm()
+    hw_enc = detect_hw_encoder() if (probe_hw and tools["ffmpeg"]) else None
+    ready = tools["ffmpeg"] and tools["ffprobe"] and all(core_pkgs.values())
+    return {
+        "ready": ready,
+        "python": sys.version.split()[0],
+        "platform": sys.platform,
+        "ffmpeg": tools["ffmpeg"],
+        "ffprobe": tools["ffprobe"],
+        "hw_encoder": hw_enc,
+        "core_packages": core_pkgs,
+        "optional_packages": opt_pkgs,
+        "pil_raqm_hindi_shaping": raqm_ok,
+        "offline_tts": offline_tts,
+        "api_keys_configured": api_keys,
+    }
+
+
+def init_project(target_dir: Path, preset_name: str = "high_impact",
+                 platform_name: str | None = None) -> Path:
+    """Scaffold <target_dir>/assets/ and a minimal, ready-to-render storyboard.json."""
+    target_dir = target_dir.resolve()
+    (target_dir / "assets").mkdir(parents=True, exist_ok=True)
+    sb_file = target_dir / "storyboard.json"
+    if sb_file.exists():
+        raise FileExistsError(f"Refusing to overwrite existing {sb_file}")
+    plat_cfg = PLATFORM_EXPORTS.get(platform_name or "youtube", PLATFORM_EXPORTS["youtube"])
+    preset = load_preset(preset_name) or {}
+    aspect = resolve_aspect(plat_cfg["aspect"] if platform_name else preset.get("aspect", "16:9"))
+    starter = {
+        "preset": preset_name,
+        "aspect": aspect,
+        "fps": int(preset.get("fps", 30)),
+        "vibe": "auto",
+        "captions": True,
+        "subtitle_lang": "en",
+        "scenes": [
+            {
+                "type": "scramble_text",
+                "title": target_dir.name.replace("_", " ").replace("-", " ").upper()[:22] or "YOUR PROJECT",
+                "narration": "Most demos bury the point. Here is what matters in twenty seconds.",
+            },
+            {
+                "type": "diagram_flow",
+                "transition": "split_invert",
+                "theme": "paper",
+                "title": "HOW IT WORKS",
+                "subtitle": "Drop screenshots or clips into assets/ and reference them by filename.",
+                "nodes": [
+                    {"label": "Input", "sub": "Your project"},
+                    {"label": "Process", "sub": "Key step"},
+                    {"label": "Result", "sub": "Clear payoff"},
+                ],
+                "narration": "Start with the input, show the core step, and land cleanly on the result.",
+            },
+            {
+                "type": "stat_slam",
+                "transition": "flash_white",
+                "kicker": "RESULT",
+                "value": "10x",
+                "unit": "Faster demo workflow",
+                "narration": "One short storyboard turns raw assets into a finished video.",
+            },
+        ],
+    }
+    sb_file.write_text(json.dumps(starter, indent=2) + "\n", encoding="utf-8")
+    return sb_file
+
+
+# ---------------------------------------------------------------------------
 # Main render pipeline
 # ---------------------------------------------------------------------------
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Render storyboard.json (or project folder) to MP4.")
-    ap.add_argument("storyboard", help="Path to storyboard.json or a folder containing it")
+    ap = argparse.ArgumentParser(
+        description="Render storyboard.json (or project folder) to a BT.709 stereo H.264 MP4.",
+        epilog="Quick start: render_video.py --doctor  |  render_video.py --init my_demo  |  render_video.py my_demo --validate-only",
+    )
+    ap.add_argument("storyboard", nargs="?", help="Path to storyboard.json or a folder containing it")
     ap.add_argument("output", nargs="?", help="Output .mp4 path (defaults to <folder>/output.mp4)")
-    ap.add_argument("--preset", choices=["minimal", "funky", "high_impact", "business"],
-                    help="Override preset (minimal | funky | high_impact | business)")
-    ap.add_argument("--platform", choices=list(PLATFORM_EXPORTS.keys()), default=None,
-                    help="Export target preset & default aspect (youtube|x|web=16:9, reel|tiktok=9:16)")
-    ap.add_argument("--hw", action="store_true", help="Probe & auto-use GPU H.264 encoder if working, else libx264")
-    ap.add_argument("--safe-zones", action="store_true", help="Draw UI safe-zone guides (preview only!)")
-    ap.add_argument("--preview", action="store_true", help="Fast half-res preview")
-    ap.add_argument("--tts-engine", choices=["auto", "edge", "offline", "none"], default="auto",
-                    help="TTS backend: auto (edge -> local OS fallback), edge, offline (SAPI/say/espeak), none")
-    ap.add_argument("--strict-tts", action="store_true",
-                    help="Fail on TTS failure (now the default; kept for CLI backwards compatibility)")
-    ap.add_argument("--allow-silent-tts", action="store_true",
-                    help="Allow continuing with silent fallback if all TTS engines fail")
-    ap.add_argument("--allow-placeholders", action="store_true",
-                    help="Allow rendering wireframe placeholder cards for missing image files")
-    ap.add_argument("--lenient", action="store_true",
-                    help="Warn instead of failing on unknown scene types/transitions/font_pair")
-    ap.add_argument("--no-tts", action="store_true", help="Alias for --tts-engine none")
-    ap.add_argument("--no-sfx", action="store_true", help="Skip procedural SFX/ambient bed")
-    ap.add_argument("--image-engine", choices=["auto", "nano_banana", "gemini", "imagen", "fal", "wikimedia", "procedural"],
-                    help="Image backend for scenes with image_prompt/visual (default: auto)")
-    ap.add_argument("--image-model", default="nano_banana_3",
-                    help="Nano Banana model key or ID (nano_banana_3|nano_banana_pro|nano_banana_2|nano_banana_1)")
-    ap.add_argument("--visual-style", help="Visual craft style from presets/visual_styles.json")
-    ap.add_argument("--qa-continuity", action="store_true", help="Run OpenCV/LAB Head-Tail continuity QA")
-    ap.add_argument("--match-tone", type=float, default=0.0, help="Subtle LAB tone match (0.0-1.0) toward Head frame")
-    ap.add_argument("--no-gen", action="store_true", help="Skip auto-generating image_prompt/visual plates")
-    ap.add_argument("--regenerate", action="store_true", help="Force-regenerate image_prompt/visual plates ignoring cache hash")
-    ap.add_argument("--debug-overlay", action="store_true", help="Draw STYLE | PERSPECTIVE | ROLE debug tag on procedural images")
-    ap.add_argument("--require-api-images", action="store_true", help="Fail (exit 4) instead of falling back to procedural plates when no API key is set")
-    ap.add_argument("--strict-narration", action="store_true", help="Fail (exit 2) if any scene has empty narration while TTS is enabled")
-    ap.add_argument("--color-grade", default=None,
-                    help="Filmic color-science profile (auto|editorial_noir|warm_documentary|executive_clean|kinetic_pop|golden_cinema|blueprint_lab|none)")
-    ap.add_argument("--narration-lang", default=None, help="Spoken TTS language code (en|hi|hinglish|es|fr|de|ja|...)")
-    ap.add_argument("--subtitle-lang", choices=["en", "match"], default=None,
-                    help="Subtitle language policy (default: en — English subtitles even when TTS speaks another language)")
+    g_wf = ap.add_argument_group("Workflow & Preflight")
+    g_wf.add_argument("--doctor", action="store_true", help="Check ffmpeg, Python deps, Hindi shaping (raqm), offline TTS, HW encoder, and API keys")
+    g_wf.add_argument("--init", metavar="DIR", help="Scaffold a starter <DIR>/storyboard.json + assets/ folder")
+    g_wf.add_argument("--validate-only", "--dry-run", dest="validate_only", action="store_true",
+                      help="Validate storyboard and print resolved settings/runtime estimate without rendering")
+    g_wf.add_argument("--allow-placeholders", action="store_true",
+                      help="Allow rendering wireframe placeholder cards for missing image files")
+    g_wf.add_argument("--lenient", action="store_true",
+                      help="Warn instead of failing on unknown scene types/transitions/font_pair")
+    g_wf.add_argument("--strict-narration", action="store_true",
+                      help="Fail (exit 2) if any scene has empty narration while TTS is enabled")
+
+    g_fmt = ap.add_argument_group("Style & Format")
+    g_fmt.add_argument("--preset", choices=["minimal", "funky", "high_impact", "business"],
+                       help="Override preset (minimal | funky | high_impact | business)")
+    g_fmt.add_argument("--platform", choices=list(PLATFORM_EXPORTS.keys()), default=None,
+                       help="Export target preset & default aspect (youtube|x|web=16:9, reel|tiktok=9:16)")
+    g_fmt.add_argument("--hw", action="store_true", help="Probe & auto-use GPU H.264 encoder if working, else libx264")
+    g_fmt.add_argument("--safe-zones", action="store_true", help="Draw UI safe-zone guides (preview only!)")
+    g_fmt.add_argument("--preview", action="store_true", help="Fast half-res preview")
+
+    g_aud = ap.add_argument_group("Audio & Narration")
+    g_aud.add_argument("--tts-engine", choices=["auto", "edge", "offline", "none"], default="auto",
+                       help="TTS backend: auto (edge -> local OS fallback), edge, offline (SAPI/say/espeak), none")
+    g_aud.add_argument("--strict-tts", action="store_true",
+                       help="Fail on TTS failure (now the default; kept for CLI backwards compatibility)")
+    g_aud.add_argument("--allow-silent-tts", action="store_true",
+                       help="Allow continuing with silent fallback if all TTS engines fail")
+    g_aud.add_argument("--no-tts", action="store_true", help="Alias for --tts-engine none")
+    g_aud.add_argument("--no-sfx", action="store_true", help="Skip procedural SFX/ambient bed")
+    g_aud.add_argument("--narration-lang", default=None, help="Spoken TTS language code (en|hi|hinglish|es|fr|de|ja|...)")
+    g_aud.add_argument("--subtitle-lang", choices=["en", "match"], default=None,
+                       help="Subtitle language policy (default: en — English subtitles even when TTS speaks another language)")
+
+    g_img = ap.add_argument_group("Image Generation & Color")
+    g_img.add_argument("--image-engine", choices=["auto", "nano_banana", "gemini", "imagen", "fal", "wikimedia", "procedural"],
+                       help="Image backend for scenes with image_prompt/visual (default: auto)")
+    g_img.add_argument("--image-model", default="nano_banana_3",
+                       help="Nano Banana model key or ID (nano_banana_3|nano_banana_pro|nano_banana_2|nano_banana_1)")
+    g_img.add_argument("--visual-style", help="Visual craft style from presets/visual_styles.json")
+    g_img.add_argument("--qa-continuity", action="store_true", help="Run OpenCV/LAB Head-Tail continuity QA")
+    g_img.add_argument("--match-tone", type=float, default=0.0, help="Subtle LAB tone match (0.0-1.0) toward Head frame")
+    g_img.add_argument("--no-gen", action="store_true", help="Skip auto-generating image_prompt/visual plates")
+    g_img.add_argument("--regenerate", action="store_true", help="Force-regenerate image_prompt/visual plates ignoring cache hash")
+    g_img.add_argument("--debug-overlay", action="store_true", help="Draw STYLE | PERSPECTIVE | ROLE debug tag on procedural images")
+    g_img.add_argument("--require-api-images", action="store_true", help="Fail (exit 4) instead of falling back to procedural plates when no API key is set")
+    g_img.add_argument("--color-grade", default=None,
+                       help="Filmic color-science profile (auto|editorial_noir|warm_documentary|executive_clean|kinetic_pop|golden_cinema|blueprint_lab|none)")
     args = ap.parse_args()
 
-    if not shutil.which("ffmpeg"):
-        print("ERROR: ffmpeg not found in PATH", file=sys.stderr)
+    if args.doctor:
+        info = run_doctor()
+        print("=== Knit Doctor ===")
+        print(f"  Status        : {'READY' if info['ready'] else 'MISSING REQUIRED TOOLS/PACKAGES'}")
+        print(f"  Python        : {info['python']} ({info['platform']})")
+        print(f"  ffmpeg/ffprobe: {'OK' if info['ffmpeg'] else 'MISSING'} / {'OK' if info['ffprobe'] else 'MISSING'}")
+        print(f"  HW H.264      : {info['hw_encoder'] or 'none (uses libx264)'}")
+        print(f"  Core pkgs     : {info['core_packages']}")
+        print(f"  Optional pkgs : {info['optional_packages']}")
+        print(f"  Hindi shaping : {'OK (libraqm/HarfBuzz)' if info['pil_raqm_hindi_shaping'] else 'missing libraqm (glyphs load, conjuncts may mis-order)'}")
+        print(f"  Offline TTS   : {info['offline_tts'] or 'unavailable'}")
+        print(f"  API keys set  : {info['api_keys_configured']}")
+        return 0 if info["ready"] else 1
+
+    if args.init:
+        try:
+            sb_file = init_project(Path(args.init), preset_name=args.preset or "high_impact", platform_name=args.platform)
+        except FileExistsError as e:
+            print(f"ERROR: {e}", file=sys.stderr)
+            return 1
+        print(f"Scaffolded starter project: {sb_file}")
+        print(f"Next: drop images/clips into {sb_file.parent / 'assets'}, then run:")
+        print(f"  python \"{Path(__file__).resolve()}\" \"{sb_file.parent}\" --validate-only")
+        print(f"  python \"{Path(__file__).resolve()}\" \"{sb_file.parent}\" --preview")
+        return 0
+
+    if not args.storyboard:
+        ap.print_usage(sys.stderr)
+        print("ERROR: Provide a storyboard path, or use --doctor / --init DIR.", file=sys.stderr)
+        return 1
+
+    if not args.validate_only and not shutil.which("ffmpeg"):
+        print("ERROR: ffmpeg not found in PATH (run --doctor to check setup).", file=sys.stderr)
         return 1
 
     sb_path = Path(args.storyboard).resolve()
@@ -2717,7 +2850,8 @@ def main() -> int:
     if out_path.suffix.lower() not in (".mp4",) and not args.lenient:
         print(f"ERROR: Unsupported output extension '{out_path.suffix}'. Use '.mp4' (or pass --lenient).", file=sys.stderr)
         return 1
-    out_path.parent.mkdir(parents=True, exist_ok=True)
+    if not args.validate_only:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
     try:
         sb = json.loads(sb_path.read_text(encoding="utf-8-sig"))
     except json.JSONDecodeError as e:
@@ -2753,6 +2887,22 @@ def main() -> int:
         for er in errors:
             print(f"ERROR: {er}", file=sys.stderr, flush=True)
         return 3 if any("missing/invalid media file" in e or "Missing " in e for e in errors) else 1
+
+    if args.validate_only:
+        p_name = args.preset or sb.get("preset") or "high_impact"
+        p_obj = load_preset(p_name) or {}
+        pl_name = args.platform or sb.get("platform") or "youtube"
+        pl_asp = PLATFORM_EXPORTS.get(pl_name, PLATFORM_EXPORTS["youtube"]).get("aspect", "16:9")
+        asp = resolve_aspect(sb["aspect"]) if "aspect" in sb else resolve_aspect(pl_asp if args.platform else p_obj.get("aspect", pl_asp))
+        fps_v = int(round(float(sb.get("fps") or p_obj.get("fps", 30))))
+        total_w = sum(len((s.get("narration") or "").split()) for s in sb["scenes"] if isinstance(s, dict))
+        est_s = total_w / 2.5 if total_w else len(sb["scenes"]) * 3.5
+        g_name, _ = cg.resolve_grade_profile(args.color_grade or sb.get("color_grade") or "auto", preset_name=p_name)
+        print(f"VALID: {sb_path} ({len(sb['scenes'])} scenes, {total_w} words, ~{est_s:.1f}s est.)")
+        print(f"Plan:  preset={p_name} | platform={pl_name} | aspect={asp} @ {fps_v}fps | grade={g_name} | tts={tts_engine}")
+        if warns:
+            print(f"Notes: {len(warns)} warning(s) above.")
+        return 0
 
     # Apply modular preset defaults (explicit storyboard keys always win!)
     preset_name = args.preset or sb.get("preset") or "high_impact"
@@ -2960,6 +3110,8 @@ def main() -> int:
     print(f"Rendering {len(scenes)} scenes [{platform_name}/{hw_enc or 'libx264'}] {w}x{h} @ {fps}fps -> {out_path.name}", flush=True)
     prev_tail: np.ndarray | None = None
     frames_written = 0
+    total_frames = sum(r["n_frames"] for r in tts_recs)
+    t_render0 = time.monotonic()
     qa_tiles: list[tuple[str, np.ndarray]] = []
     poster_saved = False
 
@@ -2972,7 +3124,7 @@ def main() -> int:
             mid_fi = min(n_frames - 1, max(0, int(n_frames * 0.55)))
             tr_name = sc.get("transition", "split_invert") if i > 0 else "cut"
             tr_n = min(n_frames // 2, transition_frames_count(tr_name, fps))
-            print(f"  [{i+1}/{len(scenes)}] {sc.get('type')} ({dur:.2f}s, {n_frames}f, {tr_name})", flush=True)
+            t_sc0 = time.monotonic()
 
             for fi in range(n_frames):
                 t_local = fi / fps
@@ -2993,6 +3145,12 @@ def main() -> int:
                         poster_saved = True
                 if fi == n_frames - 1:
                     prev_tail = frame
+            elapsed = max(0.001, time.monotonic() - t_render0)
+            sc_s = time.monotonic() - t_sc0
+            rate_fps = frames_written / elapsed
+            eta_s = max(0.0, (total_frames - frames_written) / max(0.1, rate_fps))
+            eta_txt = f"ETA ~{eta_s:.0f}s" if (frames_written < total_frames and not pipe_broken) else "finalizing"
+            print(f"  [{i+1}/{len(scenes)}] {sc.get('type')} ({dur:.2f}s, {n_frames}f, {tr_name}) — {sc_s:.1f}s ({rate_fps:.1f} f/s, {eta_txt})", flush=True)
             if pipe_broken:
                 break
     except Exception as e:
@@ -3031,7 +3189,8 @@ def main() -> int:
         sheet.save(work_dir / "qa_sheet.jpg", quality=88)
 
     size_mb = out_path.stat().st_size / (1024 * 1024)
-    print(f"DONE: {out_path} ({frames_written} frames, {total_dur:.2f}s, {size_mb:.2f} MB)", flush=True)
+    wall_s = time.monotonic() - t_render0
+    print(f"DONE: {out_path} ({frames_written} frames, {total_dur:.2f}s, {size_mb:.2f} MB, rendered in {wall_s:.1f}s)", flush=True)
     print(f"QA:   {work_dir / 'qa_sheet.jpg'} | {work_dir / 'poster.png'} | {srt_path.name} | {work_dir / 'timeline.json'}", flush=True)
     return 0
 
