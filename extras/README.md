@@ -21,6 +21,7 @@ powershell -ExecutionPolicy Bypass -File install.ps1 -WithExtras
 
 ## Opting In From `render_video.py`
 
-- **Image generation:** pass `--with-image-gen` (or `--image-engine <backend>`).
+- **Image generation:** pass `--with-image-gen` (or `--image-engine <backend>`). *(Upgrade note: `image_prompt`/`visual` scenes no longer trigger generation automatically without this flag.)*
+- **Fal upload consent:** when using `FAL_KEY` / `fal.run`, uploads are **blocked by default** until you pass `--allow-fal-upload` (or set `KNIT_ALLOW_FAL_UPLOAD=1`, or answer `y` at an interactive prompt).
 - **Color grading:** pass `--color-grade <profile>` (default is `none` — clean neutral Rec.709).
 - **Custom/unlisted fonts:** pass a non-builtin `"font_pair"` or `"fonts"` map in `storyboard.json` (the 7 built-in pairings use zero extra imports).

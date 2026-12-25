@@ -809,16 +809,25 @@ def _generate_imagen(spec: dict[str, Any], prompt: str, out_path: Path, model_id
     return out_path, model_id
 
 
-def _generate_fal(spec: dict[str, Any], prompt: str, out_path: Path, model_id: str = "fal-ai/nano-banana") -> tuple[Path, str]:
+def _generate_fal(
+    spec: dict[str, Any], prompt: str, out_path: Path, model_id: str = "fal-ai/nano-banana",
+    *, allow_upload: bool = False, interactive: bool = False,
+) -> tuple[Path, str]:
     key = os.environ.get("FAL_KEY")
     if not key:
         raise RuntimeError("FAL_KEY not set")
-    print(
-        f"  [warn] FAL_UPLOAD_WARNING: Sending prompt data (and any attached local request inputs) "
-        f"externally to https://fal.run/{model_id}.",
-        file=sys.stderr,
-        flush=True,
-    )
+    confirmed = bool(allow_upload or os.environ.get("KNIT_ALLOW_FAL_UPLOAD") == "1")
+    if not confirmed and interactive and sys.stdin.isatty():
+        try:
+            ans = input(f"FAL_UPLOAD_CONFIRM: Send prompt data externally to https://fal.run/{model_id}? [y/N]: ").strip().lower()
+            confirmed = ans in ("y", "yes")
+        except (EOFError, KeyboardInterrupt):
+            confirmed = False
+    if not confirmed:
+        raise RuntimeError(
+            f"FAL_UPLOAD_BLOCKED: Refusing to send prompt data externally to https://fal.run/{model_id} "
+            "without explicit confirmation. Pass --allow-fal-upload (or set KNIT_ALLOW_FAL_UPLOAD=1) to confirm."
+        )
     req = urllib.request.Request(
         f"https://fal.run/{model_id}",
         data=json.dumps({"prompt": prompt, "aspect_ratio": spec.get("aspect", "16:9")}).encode("utf-8"),
@@ -855,7 +864,8 @@ def generate_image(
     tail_ref: Path | str | None = None, transparent: bool = False, accent_hex: str | None = None,
     match_tone: float = 0.0, qa_continuity: bool = False, chain_seed: int = 42,
     shot_index: int = 0, force: bool = False, debug_overlay: bool = False,
-    allow_procedural_fallback: bool = True,
+    allow_procedural_fallback: bool = True, allow_fal_upload: bool = False,
+    interactive: bool = False,
 ) -> dict[str, Any]:
     out = Path(out_path).resolve()
     style_id = resolve_style_id(style, video_preset)
@@ -900,7 +910,7 @@ def generate_image(
             elif eng == "imagen":
                 _, used_model = _generate_imagen(spec, spec["prompt"], out)
             elif eng == "fal":
-                _, used_model = _generate_fal(spec, spec["prompt"], out)
+                _, used_model = _generate_fal(spec, spec["prompt"], out, allow_upload=allow_fal_upload, interactive=interactive)
             else:
                 import fetch_images as fi
                 base = out.parent.parent if out.parent.name == "assets" else out.parent
@@ -953,7 +963,8 @@ def ensure_storyboard_images(
     engine: str | None = None, model: str = "nano_banana_3", style: str | None = None,
     video_preset: str | None = None, aspect: str = "16:9", match_tone: float = 0.0,
     qa_continuity: bool = False, force: bool = False, debug_overlay: bool = False,
-    allow_procedural_fallback: bool = True,
+    allow_procedural_fallback: bool = True, allow_fal_upload: bool = False,
+    interactive: bool = False,
 ) -> list[dict[str, Any]]:
     assets_dir = Path(assets_dir)
     assets_dir.mkdir(parents=True, exist_ok=True)
@@ -997,6 +1008,7 @@ def ensure_storyboard_images(
             transparent=bool(vis.get("transparent", False)), match_tone=match_tone,
             qa_continuity=qa_continuity, chain_seed=chain_seed, shot_index=idx, force=force,
             debug_overlay=debug_overlay, allow_procedural_fallback=allow_procedural_fallback,
+            allow_fal_upload=allow_fal_upload, interactive=interactive,
         )
         rec["id"] = f"s{idx+1:02d}"
         sc["image"] = out_name
@@ -1050,6 +1062,7 @@ def main() -> int:
     ap.add_argument("--qa-continuity", action="store_true")
     ap.add_argument("--debug-overlay", action="store_true", help="Burn STYLE | PERSPECTIVE | ROLE debug tag onto procedural images.")
     ap.add_argument("--require-api-images", action="store_true", help="Fail instead of falling back to procedural images when no API key is set.")
+    ap.add_argument("--allow-fal-upload", action="store_true", help="Explicitly confirm sending prompt data externally to https://fal.run/.")
     ap.add_argument("--force", action="store_true", help="Alias for --regenerate.")
     ap.add_argument("--regenerate", action="store_true", help="Ignore cache and regenerate plates even if prompt hash matches.")
     args = ap.parse_args()
@@ -1069,7 +1082,7 @@ def main() -> int:
         if not assets_dir.is_absolute():
             assets_dir = (sb_path.parent / assets_dir).resolve()
         try:
-            res = ensure_storyboard_images(sb, assets_dir, engine=args.engine, model=args.model, style=args.style, video_preset=sb.get("preset"), aspect=args.aspect or sb.get("aspect", "16:9"), match_tone=args.match_tone, qa_continuity=args.qa_continuity, force=do_force, debug_overlay=args.debug_overlay, allow_procedural_fallback=not args.require_api_images)
+            res = ensure_storyboard_images(sb, assets_dir, engine=args.engine, model=args.model, style=args.style, video_preset=sb.get("preset"), aspect=args.aspect or sb.get("aspect", "16:9"), match_tone=args.match_tone, qa_continuity=args.qa_continuity, force=do_force, debug_overlay=args.debug_overlay, allow_procedural_fallback=not args.require_api_images, allow_fal_upload=args.allow_fal_upload, interactive=True)
         except RuntimeError as e:
             print(f"ERROR: {e}", file=sys.stderr, flush=True)
             return 4
@@ -1088,6 +1101,7 @@ def main() -> int:
             delta=args.delta, head_ref=args.head_ref, tail_ref=args.tail_ref, transparent=args.transparent,
             match_tone=args.match_tone, qa_continuity=args.qa_continuity, force=do_force,
             debug_overlay=args.debug_overlay, allow_procedural_fallback=not args.require_api_images,
+            allow_fal_upload=args.allow_fal_upload, interactive=True,
         )
     except RuntimeError as e:
         print(f"ERROR: {e}", file=sys.stderr, flush=True)

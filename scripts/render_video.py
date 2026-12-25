@@ -2855,6 +2855,7 @@ def main() -> int:
     g_img.add_argument("--regenerate", action="store_true", help="Force-regenerate image_prompt/visual plates ignoring cache hash")
     g_img.add_argument("--debug-overlay", action="store_true", help="Draw STYLE | PERSPECTIVE | ROLE debug tag on procedural images")
     g_img.add_argument("--require-api-images", action="store_true", help="Fail (exit 4) instead of falling back to procedural plates when no API key is set")
+    g_img.add_argument("--allow-fal-upload", action="store_true", help="Explicitly confirm sending prompt data externally to https://fal.run/")
     g_img.add_argument("--no-placeholders", action="store_true", help="Fail (exit 3) if a media-backed scene omits image/clip/image_prompt ('ASSET SLOT')")
     g_img.add_argument("--strict", action="store_true", help="Enable all strict gates (--strict-narration, --no-placeholders, --require-api-images)")
     g_img.add_argument("--color-grade", default=None,
@@ -3061,6 +3062,7 @@ def main() -> int:
                 debug_overlay=bool(args.debug_overlay),
                 force=bool(args.regenerate),
                 allow_procedural_fallback=not bool(args.require_api_images),
+                allow_fal_upload=bool(args.allow_fal_upload),
             )
         except RuntimeError as e:
             print(f"ERROR: {e}", file=sys.stderr, flush=True)
@@ -3110,7 +3112,7 @@ def main() -> int:
     tts_engine = "none" if args.no_tts else args.tts_engine
     empty_narr_scenes = [i + 1 for i, s in enumerate(scenes) if not (s.get("narration") or "").strip()]
     if tts_engine != "none" and empty_narr_scenes:
-        print(f"NARRATION_WARNING: {len(empty_narr_scenes)}/{len(scenes)} scene(s) have empty narration and will render as silent holds (scenes: {empty_narr_scenes}).", file=sys.stderr, flush=True)
+        print(f"NARRATION_WARNING: {len(empty_narr_scenes)}/{len(scenes)} scene(s) have empty narration and will render as silent holds (scenes: {empty_narr_scenes}; pass --strict-narration or --strict to fail).", file=sys.stderr, flush=True)
         if args.strict_narration:
             print("ERROR: Empty narration rejected under --strict-narration.", file=sys.stderr, flush=True)
             return 2

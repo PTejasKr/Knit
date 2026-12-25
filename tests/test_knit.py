@@ -618,13 +618,19 @@ class TestFontPairingAndImageGen(unittest.TestCase):
                                             "params": {"name": "knit_render_video", "arguments": {"storyboard_path": "ok.json", "output_path": "../escape.mp4"}}})
                 self.assertTrue(r_trav["result"]["isError"])
                 self.assertIn("Access denied", r_trav["result"]["content"][0]["text"])
-                # Fal upload warning surfaced when engine='fal'
+                # Fal upload is BLOCKED by default without allow_fal_upload=True!
                 sb_in = root / "sb.json"
                 sb_in.write_text(json.dumps({"scenes": [{"type": "title_echo", "title": "A", "image_prompt": "B"}]}), encoding="utf-8")
-                with mock.patch.object(gi, "ensure_storyboard_images", return_value=[]):
-                    r_fal = ms.handle_message({"jsonrpc": "2.0", "id": 12, "method": "tools/call",
-                                               "params": {"name": "knit_generate_images", "arguments": {"storyboard_path": str(sb_in), "engine": "fal"}}})
-                self.assertIn("FAL_UPLOAD_WARNING", r_fal["result"]["content"][0]["text"])
+                r_fal = ms.handle_message({"jsonrpc": "2.0", "id": 12, "method": "tools/call",
+                                           "params": {"name": "knit_generate_images", "arguments": {"storyboard_path": str(sb_in), "engine": "fal"}}})
+                self.assertTrue(r_fal["result"]["isError"])
+                self.assertIn("FAL_UPLOAD_BLOCKED", r_fal["result"]["content"][0]["text"])
+                # Explicitly passing allow_fal_upload=True permits calling the generator
+                with mock.patch.object(gi, "ensure_storyboard_images", return_value=[]) as mgen:
+                    r_fal_ok = ms.handle_message({"jsonrpc": "2.0", "id": 13, "method": "tools/call",
+                                                  "params": {"name": "knit_generate_images", "arguments": {"storyboard_path": str(sb_in), "engine": "fal", "allow_fal_upload": True}}})
+                self.assertFalse(r_fal_ok["result"]["isError"])
+                self.assertTrue(mgen.call_args.kwargs["allow_fal_upload"])
             finally:
                 ms.set_allowed_root(old_root)
 
@@ -664,16 +670,22 @@ class TestFontPairingAndImageGen(unittest.TestCase):
         import generate_images as gi
         import mcp_server as ms
 
-        # 1) Fal network failure produces clean RuntimeError (or exit 4 via CLI), NEVER raw URLError traceback
+        # 1) Fal blocks upload by default; with allow_fal_upload=True, network failure returns clean RuntimeError (NO traceback)
         with tempfile.TemporaryDirectory() as td:
-            with mock.patch.dict(os.environ, {"FAL_KEY": "fake-key", "GEMINI_API_KEY": "", "GOOGLE_API_KEY": ""}, clear=False), \
-                 mock.patch("urllib.request.urlopen", side_effect=urllib.error.URLError("offline")):
+            with mock.patch.dict(os.environ, {"FAL_KEY": "fake-key", "GEMINI_API_KEY": "", "GOOGLE_API_KEY": "", "KNIT_ALLOW_FAL_UPLOAD": ""}, clear=False), \
+                 mock.patch("urllib.request.urlopen", side_effect=urllib.error.URLError("offline")) as murl:
+                # Without consent: blocked BEFORE urlopen is ever called!
+                with self.assertRaises(RuntimeError) as ctx_blk:
+                    gi.generate_image("Mountain", Path(td) / "blk.png", engine="fal")
+                self.assertIn("FAL_UPLOAD_BLOCKED", str(ctx_blk.exception))
+                self.assertEqual(murl.call_count, 0)
+                # With explicit allow_fal_upload=True: network failure raises clean IMAGE_GEN_ERROR
                 with self.assertRaises(RuntimeError) as ctx:
-                    gi.generate_image("Mountain", Path(td) / "f.png", engine="fal")
+                    gi.generate_image("Mountain", Path(td) / "f.png", engine="fal", allow_fal_upload=True)
                 self.assertIn("IMAGE_GEN_ERROR", str(ctx.exception))
                 self.assertIn("fal failed", str(ctx.exception))
-                # engine='auto' with allow_procedural_fallback=True falls back cleanly instead of crashing
-                rec = gi.generate_image("Mountain", Path(td) / "fb.png", engine="auto", allow_procedural_fallback=True)
+                # engine='auto' with allow_procedural_fallback=True falls back cleanly instead of uploading or crashing
+                rec = gi.generate_image("Mountain", Path(td) / "fb.png", engine="auto", allow_procedural_fallback=True, allow_fal_upload=True)
                 self.assertTrue(rec["procedural_fallback"])
                 self.assertIn("fal failed", rec["fallback_reason"])
 
@@ -731,6 +743,23 @@ class TestFontPairingAndImageGen(unittest.TestCase):
             )
             self.assertEqual(r.returncode, 3, r.stderr)
             self.assertIn("ASSET SLOT", r.stderr)
+            # --strict also rejects empty narration with exit code 2 when TTS is enabled
+            sb_en = Path(td) / "empty_narr.json"
+            sb_en.write_text(json.dumps({"scenes": [{"type": "stat_slam", "value": "1"}]}), encoding="utf-8")
+            r_sn = subprocess.run(
+                [sys.executable, str(ROOT / "scripts" / "render_video.py"), str(sb_en), str(Path(td) / "e.mp4"),
+                 "--strict-narration", "--tts-engine", "offline", "--preview"],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(r_sn.returncode, 2, r_sn.stderr)
+            self.assertIn("NARRATION_WARNING", r_sn.stderr)
+            # --strict rejects ASSET SLOT with exit code 3
+            r_st = subprocess.run(
+                [sys.executable, str(ROOT / "scripts" / "render_video.py"), str(sb), str(Path(td) / "s.mp4"),
+                 "--strict", "--no-tts", "--preview"],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(r_st.returncode, 3, r_st.stderr)
 
 
 class TestUsabilityUX(unittest.TestCase):

@@ -107,6 +107,7 @@ TOOLS: list[dict[str, Any]] = [
                 "match_tone": {"type": "number", "default": 0.0},
                 "debug_overlay": {"type": "boolean", "default": False},
                 "require_api_images": {"type": "boolean", "default": False},
+                "allow_fal_upload": {"type": "boolean", "default": False},
                 "regenerate": {"type": "boolean", "default": False},
                 "force": {"type": "boolean", "default": False},
             },
@@ -164,6 +165,7 @@ TOOLS: list[dict[str, Any]] = [
                 "match_tone": {"type": "number", "default": 0.0},
                 "debug_overlay": {"type": "boolean", "default": False},
                 "require_api_images": {"type": "boolean", "default": False},
+                "allow_fal_upload": {"type": "boolean", "default": False},
                 "strict_narration": {"type": "boolean", "default": False},
                 "allow_silent_tts": {"type": "boolean", "default": False},
                 "allow_placeholders": {"type": "boolean", "default": False},
@@ -273,10 +275,15 @@ def _handle_tool(name: str, args: dict[str, Any]) -> tuple[bool, Any]:
         sb = json.loads(sb_path.read_text(encoding="utf-8-sig"))
         assets_dir = _validate_storyboard_paths(sb, sb_path)
         eng = str(args.get("engine", "auto")).lower()
-        fal_warn = None
-        if eng == "fal" or (eng == "auto" and not os.environ.get("GEMINI_API_KEY") and not os.environ.get("GOOGLE_API_KEY") and os.environ.get("FAL_KEY")):
-            fal_warn = "FAL_UPLOAD_WARNING: Prompt text/image requests will be transmitted externally to https://fal.run/."
-            print(f"  [warn] {fal_warn}", file=sys.stderr, flush=True)
+        allow_fal = bool(args.get("allow_fal_upload", False))
+        would_use_fal = eng == "fal" or (eng == "auto" and not os.environ.get("GEMINI_API_KEY") and not os.environ.get("GOOGLE_API_KEY") and os.environ.get("FAL_KEY"))
+        if would_use_fal and not allow_fal and os.environ.get("KNIT_ALLOW_FAL_UPLOAD") != "1":
+            return True, {
+                "error": (
+                    "FAL_UPLOAD_BLOCKED: Refusing to send prompt data externally to https://fal.run/ "
+                    "without explicit consent. Re-call with allow_fal_upload=true (or pass engine='procedural' for offline plates)."
+                )
+            }
         res = gi.ensure_storyboard_images(
             sb, assets_dir,
             engine=eng, model=args.get("model", "nano_banana_3"),
@@ -286,11 +293,9 @@ def _handle_tool(name: str, args: dict[str, Any]) -> tuple[bool, Any]:
             force=bool(args.get("force", False) or args.get("regenerate", False)),
             debug_overlay=bool(args.get("debug_overlay", False)),
             allow_procedural_fallback=not bool(args.get("require_api_images", False)),
+            allow_fal_upload=allow_fal,
         )
-        payload: dict[str, Any] = {"generated": res, "continuity_file": str(assets_dir / "continuity.json")}
-        if fal_warn:
-            payload["warning"] = fal_warn
-        return False, payload
+        return False, {"generated": res, "continuity_file": str(assets_dir / "continuity.json")}
     if name == "knit_grade_image":
         cg = _load_extra("color_grade")
         in_p = _safe_path(args["input_path"], "input_path")
@@ -326,6 +331,7 @@ def _handle_tool(name: str, args: dict[str, Any]) -> tuple[bool, Any]:
         for flag, key in [
             ("--qa-continuity", "qa_continuity"), ("--preview", "preview"), ("--safe-zones", "safe_zones"),
             ("--debug-overlay", "debug_overlay"), ("--require-api-images", "require_api_images"),
+            ("--allow-fal-upload", "allow_fal_upload"),
             ("--strict-narration", "strict_narration"), ("--allow-silent-tts", "allow_silent_tts"),
             ("--allow-placeholders", "allow_placeholders"), ("--lenient", "lenient"),
             ("--validate-only", "validate_only"), ("--hw", "hw"),
