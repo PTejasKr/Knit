@@ -522,12 +522,18 @@ class TestFontPairingAndImageGen(unittest.TestCase):
         self.assertEqual(rv.PLATFORM_EXPORTS["youtube"]["aspect"], "16:9")
 
         # 5) detect_hw_encoder returns None cleanly when encoder probe fails (no crash!)
+        rv._HW_ENCODER_PROBED = False
+        rv._HW_ENCODER_CACHE = None
+        rv._WARNED_HW_ENCODERS.clear()
         with mock.patch("subprocess.run") as mrun:
             mrun.side_effect = [
                 mock.Mock(returncode=0, stdout=" V..... h264_nvenc NVIDIA NVENC\n", stderr=""),
                 mock.Mock(returncode=1, stdout="", stderr="Cannot load libcuda.so.1"),
             ]
             self.assertIsNone(rv.detect_hw_encoder())
+            # Second call hits cache with zero extra warnings/probes
+            self.assertIsNone(rv.detect_hw_encoder())
+            self.assertEqual(mrun.call_count, 2)
 
         # 6) Offline TTS error message names missing espeak-ng/espeak on Linux
         with tempfile.TemporaryDirectory() as td:
@@ -586,6 +592,67 @@ class TestFontPairingAndImageGen(unittest.TestCase):
                     wf.writeframes(np.zeros(24000 * 2, dtype=np.int16).tobytes())
                 info = av.analyze_audio_vibe(wav)
                 self.assertEqual(info["tempo_bpm"], 96.0)
+
+    def test_mcp_root_cache_hash_fallback_msg_and_emoji_strip(self):
+        import io
+        import os
+        import unittest.mock as mock
+        import generate_images as gi
+        import mcp_server as ms
+
+        # 1) MCP server strictly confines storyboard_path & output_path to ALLOWED_ROOT
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "proj"
+            root.mkdir()
+            outside = Path(td) / "outside.json"
+            outside.write_text("{}", encoding="utf-8")
+            old_root = ms.ALLOWED_ROOT
+            try:
+                ms.set_allowed_root(root)
+                r_bad = ms.handle_message({"jsonrpc": "2.0", "id": 10, "method": "tools/call",
+                                           "params": {"name": "knit_validate_storyboard", "arguments": {"storyboard_path": str(outside)}}})
+                self.assertTrue(r_bad["result"]["isError"])
+                self.assertIn("Access denied", r_bad["result"]["content"][0]["text"])
+                r_trav = ms.handle_message({"jsonrpc": "2.0", "id": 11, "method": "tools/call",
+                                            "params": {"name": "knit_render_video", "arguments": {"storyboard_path": "ok.json", "output_path": "../escape.mp4"}}})
+                self.assertTrue(r_trav["result"]["isError"])
+                self.assertIn("Access denied", r_trav["result"]["content"][0]["text"])
+                # Fal upload warning surfaced when engine='fal'
+                sb_in = root / "sb.json"
+                sb_in.write_text(json.dumps({"scenes": [{"type": "title_echo", "title": "A", "image_prompt": "B"}]}), encoding="utf-8")
+                with mock.patch.object(gi, "ensure_storyboard_images", return_value=[]):
+                    r_fal = ms.handle_message({"jsonrpc": "2.0", "id": 12, "method": "tools/call",
+                                               "params": {"name": "knit_generate_images", "arguments": {"storyboard_path": str(sb_in), "engine": "fal"}}})
+                self.assertIn("FAL_UPLOAD_WARNING", r_fal["result"]["content"][0]["text"])
+            finally:
+                ms.set_allowed_root(old_root)
+
+        # 2) Cache key checks GENERATOR_VERSION + prompt; force regenerates; fallback warns clearly
+        with tempfile.TemporaryDirectory() as td:
+            out_p = Path(td) / "plate.png"
+            err_buf = io.StringIO()
+            with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "", "GOOGLE_API_KEY": "", "FAL_KEY": ""}, clear=False), \
+                 mock.patch.object(sys, "stderr", err_buf):
+                r1 = gi.generate_image("Red lighthouse", out_p, engine="auto")
+            self.assertFalse(r1["cached"])
+            self.assertIn("does NOT depict your prompt", err_buf.getvalue())
+            r2 = gi.generate_image("Red lighthouse", out_p, engine="procedural")
+            self.assertTrue(r2["cached"])
+            r3 = gi.generate_image("Blue mountain", out_p, engine="procedural")
+            self.assertFalse(r3["cached"])
+            self.assertNotEqual(r2["hash"], r3["hash"])
+            r4 = gi.generate_image("Blue mountain", out_p, engine="procedural", force=True)
+            self.assertFalse(r4["cached"])
+
+        # 3) Emoji stripped from burned-in text while preserved in .srt subtitles
+        self.assertEqual(rv._strip_emoji("Ship it 🚀 Fast ✅"), "Ship it Fast")
+        with tempfile.TemporaryDirectory() as td:
+            srt = Path(td) / "e.srt"
+            rv.write_srt(srt, [0.0], [{"words": [
+                {"word": "Launch", "start": 0.0, "end": 0.4},
+                {"word": "🚀", "start": 0.4, "end": 0.8},
+            ]}])
+            self.assertIn("🚀", srt.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

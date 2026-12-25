@@ -203,6 +203,17 @@ def has_unsupported_script(text: str) -> str | None:
     return None
 
 
+def _strip_emoji(text: str) -> str:
+    """Strip emoji/pictographs/variation selectors from burned-in video text (SRT keeps originals!)."""
+    out = []
+    for ch in str(text):
+        cp = ord(ch)
+        if (0x1F000 <= cp <= 0x1FAFF) or (0x2600 <= cp <= 0x27BF) or (0x2300 <= cp <= 0x23FF) or cp in (0xFE0F, 0x200D):
+            continue
+        out.append(ch)
+    return " ".join("".join(out).split())
+
+
 @lru_cache(maxsize=64)
 def get_devanagari_font(size: int) -> ImageFont.FreeTypeFont:
     fpath = FONTS_DIR / "NotoSansDevanagari-Bold.ttf"
@@ -1180,11 +1191,21 @@ def load_preset(name: str | None) -> dict[str, Any]:
     return {}
 
 
+_HW_ENCODER_PROBED = False
+_HW_ENCODER_CACHE: str | None = None
+_WARNED_HW_ENCODERS: set[str] = set()
+
+
 def detect_hw_encoder() -> str | None:
-    """Detect AND actually probe fastest working H.264 hardware encoder (falls back safely to None/libx264)."""
+    """Detect & probe fastest working H.264 hardware encoder once (dedupes warnings, falls back to libx264)."""
+    global _HW_ENCODER_PROBED, _HW_ENCODER_CACHE
+    if _HW_ENCODER_PROBED:
+        return _HW_ENCODER_CACHE
+    _HW_ENCODER_PROBED = True
     try:
         out = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True, timeout=8).stdout
     except Exception:
+        _HW_ENCODER_CACHE = None
         return None
     for enc in ("h264_nvenc", "h264_videotoolbox", "h264_qsv", "h264_amf"):
         if enc not in out:
@@ -1197,11 +1218,17 @@ def detect_hw_encoder() -> str | None:
                 capture_output=True, text=True, timeout=8,
             )
             if probe.returncode == 0:
+                _HW_ENCODER_CACHE = enc
                 return enc
-            err = (probe.stderr or "").strip().splitlines()
-            print(f"  [warn] Hardware encoder '{enc}' unavailable ({err[-1] if err else 'probe failed'}); trying next / libx264.", file=sys.stderr)
+            if enc not in _WARNED_HW_ENCODERS:
+                _WARNED_HW_ENCODERS.add(enc)
+                err = (probe.stderr or "").strip().splitlines()
+                print(f"  [warn] Hardware encoder '{enc}' unavailable ({err[-1] if err else 'probe failed'}); falling back cleanly.", file=sys.stderr)
         except Exception as e:
-            print(f"  [warn] Hardware encoder '{enc}' probe error ({e}); trying next / libx264.", file=sys.stderr)
+            if enc not in _WARNED_HW_ENCODERS:
+                _WARNED_HW_ENCODERS.add(enc)
+                print(f"  [warn] Hardware encoder '{enc}' probe error ({e}); falling back cleanly.", file=sys.stderr)
+    _HW_ENCODER_CACHE = None
     return None
 
 
@@ -1424,8 +1451,17 @@ class Renderer:
         p = clamp(t / max(0.001, dur))
         accent = resolve_accent(sc.get("accent") or self.global_accent)
 
+        # Strip emoji from burned-in video text only (original emoji remain untouched in .srt subtitles!)
+        disp_sc = sc
+        for tk in ("title", "subtitle", "unit", "kicker", "badge", "source"):
+            v = sc.get(tk)
+            if isinstance(v, str) and has_unsupported_script(v) == "Emoji/Symbol":
+                if disp_sc is sc:
+                    disp_sc = dict(sc)
+                disp_sc[tk] = _strip_emoji(v)
+
         fn = getattr(self, f"scene_{stype}", self.scene_media_showcase)
-        frame = fn(sc, t, p, dur, accent)
+        frame = fn(disp_sc, t, p, dur, accent)
 
         if stype not in ("stat_slam", "media_showcase") and self.use_frame_border:
             # Crisp editorial poster border & registration marks
@@ -1479,25 +1515,29 @@ class Renderer:
         ov = Image.new("RGBA", (self.w, self.h), (0, 0, 0, 0))
         d = ImageDraw.Draw(ov)
         fnt_px = int(33 * self.s * (1.42 if (self.is_vertical and self.wiggle_amp > 0) else 1.0))
-        chunk_text = " ".join(c["word"] for c in chunk)
+        # Keep original emoji inside .srt; strip from burned-in caption pills so no blank boxes render!
+        disp_words = [_strip_emoji(c["word"]) for c in chunk]
+        chunk_text = " ".join(w for w in disp_words if w)
         fnt = pick_font_for_text(get_font("body", fnt_px), chunk_text)
         space = int(15 * self.s)
 
         def _word_w(word: str, font_obj: ImageFont.FreeTypeFont) -> float:
+            if not word:
+                return 0.0
             tl = d.textlength(word, font=font_obj)
             bb = d.textbbox((0, 0), word, font=font_obj)
             return max(tl, float(bb[2] - bb[0]))
 
-        widths = [_word_w(c["word"], fnt) for c in chunk]
-        total_w = sum(widths) + space * (len(chunk) - 1)
+        widths = [_word_w(w, fnt) for w in disp_words]
+        total_w = sum(widths) + space * max(0, len([w for w in disp_words if w]) - 1)
         # Dynamic width guard derived directly from active layout safe zone!
         max_w = int(self.w * float(self.layout.get("caption_max_w", 0.76)))
         if total_w > max_w and total_w > 0:
             scale = max_w / total_w
             fnt = pick_font_for_text(get_font("body", max(18, int(fnt_px * scale))), chunk_text)
             space = int(space * scale)
-            widths = [_word_w(c["word"], fnt) for c in chunk]
-            total_w = sum(widths) + space * (len(chunk) - 1)
+            widths = [_word_w(w, fnt) for w in disp_words]
+            total_w = sum(widths) + space * max(0, len([w for w in disp_words if w]) - 1)
 
         cap_y_frac = float((scene or {}).get("caption_y", self.layout.get("caption_y", 0.835)))
         cap_cx_frac = float((scene or {}).get("caption_x", self.layout.get("caption_center_x", 0.50)))
@@ -1515,6 +1555,9 @@ class Renderer:
                             radius=int(12 * self.s), fill=(10, 12, 16, 218), outline=(255, 255, 255, 28), width=1)
         cur_x = x
         for j, c in enumerate(chunk):
+            w_txt = disp_words[j]
+            if not w_txt:
+                continue
             is_act = (start_i + j) == active_idx
             tw = widths[j]
             if is_act:
@@ -1525,9 +1568,9 @@ class Renderer:
                                     radius=int(7 * self.s), fill=(*accent, 245))
                 lum = 0.299 * accent[0] + 0.587 * accent[1] + 0.114 * accent[2]
                 tc = (10, 12, 16, 255) if lum > 140 else (255, 255, 255, 255)
-                d.text((cur_x, y + int(2 * self.s) + lift), c["word"], font=fnt, fill=tc)
+                d.text((cur_x, y + int(2 * self.s) + lift), w_txt, font=fnt, fill=tc)
             else:
-                d.text((cur_x, y + int(2 * self.s)), c["word"], font=fnt, fill=(236, 238, 242, 225))
+                d.text((cur_x, y + int(2 * self.s)), w_txt, font=fnt, fill=(236, 238, 242, 225))
             cur_x += tw + space
         return np.asarray(Image.alpha_composite(img, ov).convert("RGB"), dtype=np.uint8)
 
@@ -2570,7 +2613,9 @@ def validate_storyboard(sb: Any, assets_dir: Path | None = None,
             val = sc.get(tk)
             if isinstance(val, str):
                 bad_sc = has_unsupported_script(val)
-                if bad_sc:
+                if bad_sc == "Emoji/Symbol":
+                    warns.append(f"Scene {i}: '{tk}' contains Emoji/Symbol — stripped from burned-in video frames (kept in .srt subtitles).")
+                elif bad_sc:
                     warns.append(f"Scene {i}: '{tk}' contains {bad_sc} text — no bundled fallback font (may show '?' boxes).")
                 elif has_devanagari(val) and not _has_raqm():
                     warns.append(f"Scene {i}: '{tk}' contains Devanagari text — glyphs load via NotoSansDevanagari-Bold, but Pillow lacks HarfBuzz/libraqm so conjuncts/matras may mis-order.")
@@ -2647,6 +2692,7 @@ def main() -> int:
     ap.add_argument("--qa-continuity", action="store_true", help="Run OpenCV/LAB Head-Tail continuity QA")
     ap.add_argument("--match-tone", type=float, default=0.0, help="Subtle LAB tone match (0.0-1.0) toward Head frame")
     ap.add_argument("--no-gen", action="store_true", help="Skip auto-generating image_prompt/visual plates")
+    ap.add_argument("--regenerate", action="store_true", help="Force-regenerate image_prompt/visual plates ignoring cache hash")
     ap.add_argument("--debug-overlay", action="store_true", help="Draw STYLE | PERSPECTIVE | ROLE debug tag on procedural images")
     ap.add_argument("--require-api-images", action="store_true", help="Fail (exit 4) instead of falling back to procedural plates when no API key is set")
     ap.add_argument("--strict-narration", action="store_true", help="Fail (exit 2) if any scene has empty narration while TTS is enabled")
@@ -2769,6 +2815,7 @@ def main() -> int:
                 video_preset=preset_name, aspect=aspect, match_tone=mt,
                 qa_continuity=args.qa_continuity or bool(sb.get("qa_continuity", False)),
                 debug_overlay=bool(args.debug_overlay),
+                force=bool(args.regenerate),
                 allow_procedural_fallback=not bool(args.require_api_images),
             )
         except RuntimeError as e:

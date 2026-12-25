@@ -2,7 +2,10 @@
   "mcpServers": {
     "knit": {
       "command": "python",
-      "args": ["<PATH_TO_KNIT>/scripts/mcp_server.py"]
+      "args": ["<PATH_TO_KNIT>/scripts/mcp_server.py", "--root", "<PATH_TO_PROJECT_FOLDER>"],
+      "env": {
+        "KNIT_ALLOWED_ROOT": "<PATH_TO_PROJECT_FOLDER>"
+      }
     }
   }
 }

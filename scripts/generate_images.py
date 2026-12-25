@@ -37,6 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 _STYLES_JSON = Path(__file__).resolve().parent.parent / "presets" / "visual_styles.json"
 _SUPPORTED_ASPECTS = {"16:9", "9:16", "1:1", "4:5", "4:3", "3:4", "21:9"}
+GENERATOR_VERSION = "2.0.0"
 
 
 # ---------------------------------------------------------------------------
@@ -812,6 +813,12 @@ def _generate_fal(spec: dict[str, Any], prompt: str, out_path: Path, model_id: s
     key = os.environ.get("FAL_KEY")
     if not key:
         raise RuntimeError("FAL_KEY not set")
+    print(
+        f"  [warn] FAL_UPLOAD_WARNING: Sending prompt data (and any attached local request inputs) "
+        f"externally to https://fal.run/{model_id}.",
+        file=sys.stderr,
+        flush=True,
+    )
     req = urllib.request.Request(
         f"https://fal.run/{model_id}",
         data=json.dumps({"prompt": prompt, "aspect_ratio": spec.get("aspect", "16:9")}).encode("utf-8"),
@@ -859,22 +866,29 @@ def generate_image(
     req_eng = (engine or "auto").lower().strip()
     eng = _resolve_engine(engine)
     fallback_from_auto = req_eng == "auto" and eng == "procedural"
-    if fallback_from_auto and not (out.exists() and not force):
+    p_hash = hashlib.sha256(json.dumps({
+        "ver": GENERATOR_VERSION, "p": spec["prompt"], "eng": eng, "m": model, "ar": aspect, "role": role,
+        "hr": str(head_p) if head_p else None, "tr": str(tail_p) if tail_p else None,
+        "dbg": bool(debug_overlay), "idx": shot_index, "seed": chain_seed,
+    }, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+    hash_file = out.with_suffix(out.suffix + ".hash")
+    prev_hash = hash_file.read_text(encoding="utf-8").strip() if hash_file.exists() else ""
+    cache_hit = out.exists() and not force and prev_hash == p_hash
+
+    if fallback_from_auto and not cache_hit:
+        short_p = prompt.strip().replace("\n", " ")[:60]
         msg = (
             "IMAGE_GEN_WARNING: no GEMINI_API_KEY, GOOGLE_API_KEY, or FAL_KEY set — "
-            f"falling back to offline 'procedural' geometric plate for {out.name}. "
-            "Pass --engine procedural to silence, or --require-api-images to fail fast."
+            f"offline 'procedural' mode renders an abstract geometric/perspective plate for {out.name} "
+            f"that does NOT depict your prompt '{short_p}'. "
+            "Pass --engine procedural to silence, or --require-api-images to fail fast (exit 4)."
         )
         if not allow_procedural_fallback:
             raise RuntimeError(msg.replace("IMAGE_GEN_WARNING", "IMAGE_GEN_ERROR"))
         print(f"  [warn] {msg}", file=sys.stderr, flush=True)
-    p_hash = hashlib.sha256(json.dumps({
-        "p": spec["prompt"], "eng": eng, "m": model, "ar": aspect, "role": role,
-        "hr": str(head_p) if head_p else None, "tr": str(tail_p) if tail_p else None,
-        "dbg": bool(debug_overlay), "idx": shot_index, "seed": chain_seed,
-    }, sort_keys=True).encode("utf-8")).hexdigest()[:12]
+
     used_model, cached = eng, False
-    if out.exists() and not force:
+    if cache_hit:
         cached = True
     elif eng == "nano_banana":
         _, used_model = _generate_nano_banana(spec, spec["prompt"], out, model_key=model, head_ref=head_p, tail_ref=tail_p, transparent=transparent)
@@ -896,6 +910,11 @@ def generate_image(
         _render_procedural(spec, prompt, out, width=w, height=h, chain_seed=chain_seed, shot_index=shot_index, debug_overlay=debug_overlay)
         used_model = "procedural-atelier-v1"
 
+    if not cached and out.exists():
+        try:
+            hash_file.write_text(p_hash, encoding="utf-8")
+        except Exception:
+            pass
     if head_p and match_tone > 0.0 and not cached and out.exists():
         match_head_tail_tone(head_p, out, out, strength=match_tone)
     qa = evaluate_head_tail_qa(head_p, out, aspect=aspect) if (qa_continuity and head_p and out.exists()) else None
@@ -1010,8 +1029,10 @@ def main() -> int:
     ap.add_argument("--qa-continuity", action="store_true")
     ap.add_argument("--debug-overlay", action="store_true", help="Burn STYLE | PERSPECTIVE | ROLE debug tag onto procedural images.")
     ap.add_argument("--require-api-images", action="store_true", help="Fail instead of falling back to procedural images when no API key is set.")
-    ap.add_argument("--force", action="store_true")
+    ap.add_argument("--force", action="store_true", help="Alias for --regenerate.")
+    ap.add_argument("--regenerate", action="store_true", help="Ignore cache and regenerate plates even if prompt hash matches.")
     args = ap.parse_args()
+    do_force = bool(args.force or args.regenerate)
     if args.list_styles:
         _print_catalog(); return 0
     if args.qa_pair:
@@ -1026,7 +1047,7 @@ def main() -> int:
         assets_dir = Path(sb.get("assets_dir") or (sb_path.parent / "assets"))
         if not assets_dir.is_absolute():
             assets_dir = (sb_path.parent / assets_dir).resolve()
-        res = ensure_storyboard_images(sb, assets_dir, engine=args.engine, model=args.model, style=args.style, video_preset=sb.get("preset"), aspect=args.aspect or sb.get("aspect", "16:9"), match_tone=args.match_tone, qa_continuity=args.qa_continuity, force=args.force, debug_overlay=args.debug_overlay, allow_procedural_fallback=not args.require_api_images)
+        res = ensure_storyboard_images(sb, assets_dir, engine=args.engine, model=args.model, style=args.style, video_preset=sb.get("preset"), aspect=args.aspect or sb.get("aspect", "16:9"), match_tone=args.match_tone, qa_continuity=args.qa_continuity, force=do_force, debug_overlay=args.debug_overlay, allow_procedural_fallback=not args.require_api_images)
         print(f"GENERATED: {len(res)} plate(s) -> {assets_dir}")
         for r in res:
             qa_txt = f"  QA={r['qa']['status']}({r['qa']['score']})" if r.get("qa") else ""
@@ -1039,7 +1060,7 @@ def main() -> int:
         engine=args.engine, model=args.model, style=args.style, perspective=args.perspective,
         lighting=args.lighting, harmony=args.harmony, aspect=args.aspect or "16:9", role=args.role,
         delta=args.delta, head_ref=args.head_ref, tail_ref=args.tail_ref, transparent=args.transparent,
-        match_tone=args.match_tone, qa_continuity=args.qa_continuity, force=args.force,
+        match_tone=args.match_tone, qa_continuity=args.qa_continuity, force=do_force,
         debug_overlay=args.debug_overlay, allow_procedural_fallback=not args.require_api_images,
     ), indent=2))
     return 0

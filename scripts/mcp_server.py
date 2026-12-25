@@ -17,7 +17,9 @@ Run:
 """
 from __future__ import annotations
 
+import argparse
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -33,6 +35,26 @@ import render_video as rv
 
 PROTOCOL_VERSION = "2024-11-05"
 SERVER_INFO = {"name": "knit", "version": "1.0.0"}
+ALLOWED_ROOT: Path = Path(os.environ.get("KNIT_ALLOWED_ROOT") or Path.cwd()).resolve()
+
+
+def set_allowed_root(root: str | Path) -> Path:
+    global ALLOWED_ROOT
+    ALLOWED_ROOT = Path(root).resolve()
+    return ALLOWED_ROOT
+
+
+def _safe_path(raw: str, label: str = "path") -> Path:
+    """Restrict all MCP file arguments strictly inside ALLOWED_ROOT (blocks ../ and symlink escapes)."""
+    p = Path(raw)
+    if not p.is_absolute():
+        p = ALLOWED_ROOT / p
+    resolved = p.resolve()
+    try:
+        resolved.relative_to(ALLOWED_ROOT)
+    except ValueError as exc:
+        raise ValueError(f"Access denied: {label} '{resolved}' is outside allowed project folder '{ALLOWED_ROOT}'. Set KNIT_ALLOWED_ROOT or pass --root.") from exc
+    return resolved
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -79,6 +101,7 @@ TOOLS: list[dict[str, Any]] = [
                 "match_tone": {"type": "number", "default": 0.0},
                 "debug_overlay": {"type": "boolean", "default": False},
                 "require_api_images": {"type": "boolean", "default": False},
+                "regenerate": {"type": "boolean", "default": False},
                 "force": {"type": "boolean", "default": False},
             },
             "required": ["storyboard_path"],
@@ -128,8 +151,8 @@ TOOLS: list[dict[str, Any]] = [
 
 
 def _resolve_sb(raw: str) -> Path:
-    p = Path(raw).resolve()
-    return p / "storyboard.json" if p.is_dir() else p
+    p = _safe_path(raw, "storyboard_path")
+    return _safe_path(str(p / "storyboard.json"), "storyboard_path") if p.is_dir() else p
 
 
 def _handle_tool(name: str, args: dict[str, Any]) -> tuple[bool, Any]:
@@ -164,25 +187,34 @@ def _handle_tool(name: str, args: dict[str, Any]) -> tuple[bool, Any]:
         if not sb_path.exists():
             return True, {"error": f"Storyboard not found: {sb_path}"}
         sb = json.loads(sb_path.read_text(encoding="utf-8-sig"))
-        assets_dir = Path(sb.get("assets_dir", sb_path.parent / "assets"))
-        if not assets_dir.is_absolute():
-            assets_dir = (sb_path.parent / assets_dir).resolve()
+        assets_dir = _safe_path(str(sb.get("assets_dir", sb_path.parent / "assets")), "assets_dir")
+        eng = str(args.get("engine", "auto")).lower()
+        fal_warn = None
+        if eng == "fal" or (eng == "auto" and not os.environ.get("GEMINI_API_KEY") and not os.environ.get("GOOGLE_API_KEY") and os.environ.get("FAL_KEY")):
+            fal_warn = "FAL_UPLOAD_WARNING: Prompt text/image requests will be transmitted externally to https://fal.run/."
+            print(f"  [warn] {fal_warn}", file=sys.stderr, flush=True)
         res = gi.ensure_storyboard_images(
             sb, assets_dir,
-            engine=args.get("engine", "auto"), model=args.get("model", "nano_banana_3"),
+            engine=eng, model=args.get("model", "nano_banana_3"),
             style=args.get("style"), video_preset=sb.get("preset"),
             aspect=str(sb.get("aspect", "16:9")), match_tone=float(args.get("match_tone", 0.0)),
-            qa_continuity=bool(args.get("qa_continuity", True)), force=bool(args.get("force", False)),
+            qa_continuity=bool(args.get("qa_continuity", True)),
+            force=bool(args.get("force", False) or args.get("regenerate", False)),
             debug_overlay=bool(args.get("debug_overlay", False)),
             allow_procedural_fallback=not bool(args.get("require_api_images", False)),
         )
-        return False, {"generated": res, "continuity_file": str(assets_dir / "continuity.json")}
+        payload: dict[str, Any] = {"generated": res, "continuity_file": str(assets_dir / "continuity.json")}
+        if fal_warn:
+            payload["warning"] = fal_warn
+        return False, payload
     if name == "knit_grade_image":
-        dst = cg.grade_image_file(args["input_path"], args["output_path"], profile=args.get("profile", "editorial_noir"), strength=float(args.get("strength", 1.0)))
+        in_p = _safe_path(args["input_path"], "input_path")
+        out_p = _safe_path(args["output_path"], "output_path")
+        dst = cg.grade_image_file(in_p, out_p, profile=args.get("profile", "editorial_noir"), strength=float(args.get("strength", 1.0)))
         return False, {"output_path": str(dst), "profile": args.get("profile", "editorial_noir")}
     if name == "knit_render_video":
         sb_path = _resolve_sb(args["storyboard_path"])
-        out_path = Path(args["output_path"]).resolve() if args.get("output_path") else sb_path.parent / "output.mp4"
+        out_path = _safe_path(args["output_path"], "output_path") if args.get("output_path") else _safe_path(str(sb_path.parent / "output.mp4"), "output_path")
         cmd = [sys.executable, str(SCRIPT_DIR / "render_video.py"), str(sb_path), str(out_path)]
         for flag, key in [
             ("--preset", "preset"), ("--platform", "platform"), ("--color-grade", "color_grade"),
@@ -252,6 +284,11 @@ def handle_message(msg: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def main() -> int:
+    ap = argparse.ArgumentParser(description="Zero-dependency stdio MCP server for Knit.")
+    ap.add_argument("--root", default=None, help="Allowed project folder root (defaults to KNIT_ALLOWED_ROOT or cwd)")
+    args = ap.parse_args()
+    if args.root:
+        set_allowed_root(args.root)
     for line in sys.stdin:
         raw = line.strip()
         if not raw:
